@@ -23,8 +23,9 @@ async function api(route, { token = '', body } = {}) {
   return response.json();
 }
 
-function showNotice(element, message = '') {
-  element.textContent = message;
+function showNotice(element, message = '', state = '') {
+  if (element.textContent !== message) element.textContent = message;
+  if (element.dataset.state !== state) element.dataset.state = state;
   element.hidden = !message;
 }
 
@@ -326,8 +327,10 @@ function createMember(number) {
       query('.csr').textContent = request.csr;
     }
     const pending = certificate?.status === 'pending';
+    const needsReplacement = ['revoked', 'expired'].includes(certificate?.status);
     const issued = Boolean(certificate?.serial && !draft);
     const connected = data.chat.phase === 'online';
+    const nextStep = draft ? 'submit' : needsReplacement || !request ? 'generate' : pending ? 'review' : 'connect';
     const steps = {
       generate: [Boolean(request?.csr), request ? formatTime(draft?.created_at ?? certificate?.csr_created_at) || '已生成' : '待生成'],
       submit: [Boolean(!draft && certificate?.requested_at), draft ? '待提交' : formatTime(certificate?.requested_at) || '等待 CSR'],
@@ -338,18 +341,26 @@ function createMember(number) {
     for (const [step, [done, detail]] of Object.entries(steps)) {
       const item = query('[data-step="' + step + '"]');
       item.dataset.done = String(done);
+      if (!connected && step === nextStep) item.setAttribute('aria-current', 'step');
+      else item.removeAttribute('aria-current');
       item.querySelector('span').textContent = detail;
     }
-    query('.generate').hidden = Boolean(draft || ['pending', 'issued'].includes(certificate?.status));
+    showNotice(query('.certificate-recovery'), needsReplacement
+      ? draft ? '新 CSR 已生成。请提交申请，获签后再持证连接。'
+        : '证书' + labels[certificate.status] + '。请重新生成 CSR，提交申请并获签后再持证连接。'
+      : '');
+    const generate = query('.generate');
+    generate.textContent = needsReplacement ? '重新生成 CSR' : '生成 CSR';
+    generate.hidden = Boolean(draft || ['pending', 'issued'].includes(certificate?.status));
     query('.request').hidden = !draft;
-    query('.review-link').hidden = !pending;
+    query('.review-link').hidden = !(pending || needsReplacement);
     query('.download').hidden = !certificate?.serial;
     const connect = query('.connect');
     connect.disabled = !certificate?.serial || certificate.status === 'expired' || ['online', 'connecting'].includes(data.chat.phase);
     connect.textContent = data.chat.phase === 'online' ? '已连接'
       : certificate?.status === 'revoked' ? '重连验证' : '持证连接';
 
-    query('.chat-status').textContent = data.chat.detail || '等待持证连接';
+    query('.chat > .chat-status').textContent = data.chat.detail || '等待持证连接';
     const peers = form.elements.to;
     if (peers.dataset.options !== JSON.stringify(data.peers)) {
       const previous = peers.value;
@@ -408,10 +419,11 @@ function createMember(number) {
     }
   }
 
-  async function action(route, body = {}) {
-    showNotice(notice);
+  async function action(route, body = {}, progress = '') {
+    showNotice(notice, progress, 'pending');
     try {
       await api(route, { token, body });
+      showNotice(notice);
       await refresh();
       return true;
     } catch (error) {
@@ -422,9 +434,9 @@ function createMember(number) {
 
   auth.addEventListener('submit', async (event) => {
     event.preventDefault();
-    showNotice(notice);
     const button = event.submitter;
     const route = button?.dataset.action ?? 'login';
+    showNotice(notice, route === 'register' ? '正在注册账号…' : '正在登录…', 'pending');
     for (const control of auth.querySelectorAll('button')) control.disabled = true;
     try {
       const body = Object.fromEntries(new FormData(auth));
@@ -444,6 +456,7 @@ function createMember(number) {
       remember(result.token);
       renderIdentity(result.account.username);
       auth.reset();
+      showNotice(notice);
       await refresh();
     } catch (error) {
       showNotice(notice, error.message);
@@ -456,7 +469,7 @@ function createMember(number) {
     const button = event.currentTarget;
     button.disabled = true;
     try {
-      if (await action('csr')) query('.certificate-info').open = true;
+      if (await action('csr', {}, '正在生成密钥与 CSR…')) query('.certificate-info').open = true;
     } finally {
       button.disabled = false;
     }
@@ -465,12 +478,12 @@ function createMember(number) {
     const button = event.currentTarget;
     button.disabled = true;
     try {
-      if (await action('request', { draftId })) query('.certificate-info').open = false;
+      if (await action('request', { draftId }, '正在提交证书申请…')) query('.certificate-info').open = false;
     } finally {
       button.disabled = false;
     }
   });
-  query('.connect').addEventListener('click', () => action('connect'));
+  query('.connect').addEventListener('click', () => action('connect', {}, '正在连接聊天服务…'));
   query('.download').addEventListener('click', async () => {
     try {
       const url = URL.createObjectURL(await api('certificate', { token }));
@@ -929,16 +942,26 @@ function createLocalClientView(refresh) {
 
 function createAdmin() {
   const login = document.querySelector('#admin-login');
+  const logout = document.querySelector('#admin-logout');
   const content = document.querySelector('#admin-content');
   const list = document.querySelector('#requests');
+  const allFilter = document.querySelector('#requests-all');
+  const pendingFilter = document.querySelector('#requests-pending');
+  const empty = document.querySelector('#requests-empty');
   const status = document.querySelector('#admin-status');
   const notice = document.querySelector('#admin-notice');
   const storageKey = 'course-admin';
   const renderVerification = createCertificateVerification();
   const renderEvidenceView = createEvidenceView();
   const renderLocalClients = standalone ? createLocalClientView(refresh) : null;
+  const working = new Set();
+  const actionLabels = {
+    approve: ['审批签发', '正在签发…'],
+    revoke: ['停用证书', '正在停用…'],
+  };
   let token = sessionStorage.getItem(storageKey) ?? '';
-  let refreshing = false;
+  let refreshing;
+  let pendingOnly = false;
 
   function remember(value) {
     token = value;
@@ -946,10 +969,38 @@ function createAdmin() {
     else sessionStorage.removeItem(storageKey);
   }
 
+  function updateRequestVisibility() {
+    let visible = 0;
+    let pending = 0;
+    for (const row of list.children) {
+      const waiting = row.dataset.state === 'pending';
+      if (waiting) pending++;
+      row.hidden = pendingOnly && !waiting;
+      if (!row.hidden) visible++;
+    }
+    allFilter.setAttribute('aria-pressed', String(!pendingOnly));
+    pendingFilter.setAttribute('aria-pressed', String(pendingOnly));
+    allFilter.querySelector('span').textContent = String(list.childElementCount);
+    pendingFilter.querySelector('span').textContent = String(pending);
+    showNotice(empty, visible ? '' : pendingOnly ? '当前没有待审批的证书申请。' : '客户端提交 CSR 后，申请会出现在这里。');
+  }
+
+  function updateRequestAction(button) {
+    const { action, id, username } = button.dataset;
+    const busy = working.has(id);
+    const [availableLabel, busyLabel] = actionLabels[action];
+    const label = busy ? busyLabel : availableLabel;
+    button.disabled = busy;
+    button.textContent = label;
+    button.setAttribute('aria-label', label + ' ' + username);
+  }
+
   function render(data) {
     login.hidden = Boolean(data);
+    logout.hidden = !data;
     content.hidden = !data;
     status.textContent = data ? '管理员已登录' : '未登录';
+    status.dataset.state = data ? 'issued' : '';
     const pendingCount = document.querySelector('#pending-count');
     const pending = data?.requests.filter((row) => row.status === 'pending').length ?? 0;
     pendingCount.textContent = String(pending);
@@ -960,24 +1011,43 @@ function createAdmin() {
     if (!data) {
       list.replaceChildren();
       delete list.dataset.marker;
+      pendingOnly = false;
+      updateRequestVisibility();
       return;
     }
     const marker = JSON.stringify(data.requests.map(({ id, status }) => [id, status]));
     if (marker === list.dataset.marker) return;
     list.dataset.marker = marker;
-    const rows = data.requests.map((row) => {
+    const expanded = new Set([...list.querySelectorAll('.review-details[open]')].map(
+      (details) => details.parentElement.dataset.requestId,
+    ));
+    const focused = document.activeElement?.closest('#requests > li')?.dataset.requestId;
+    const ordered = [...data.requests].sort((left, right) =>
+      Number(right.status === 'pending') - Number(left.status === 'pending'));
+    const rows = ordered.map((row) => {
       const item = document.createElement('li');
+      item.className = 'request-row';
+      item.dataset.requestId = row.id;
+      item.dataset.state = row.status;
       const identity = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'request-title';
       const username = document.createElement('strong');
-      username.textContent = row.username + ' ';
+      username.textContent = row.username;
       const badge = document.createElement('span');
       badge.className = 'badge';
       badge.dataset.state = row.status;
       badge.textContent = labels[row.status];
-      identity.append(username, badge);
+      title.append(username, badge);
+      const submitted = document.createElement('time');
+      submitted.className = 'request-time';
+      submitted.dateTime = row.requested_at;
+      submitted.textContent = '提交于 ' + formatTime(row.requested_at);
+      identity.append(title, submitted);
       item.append(identity);
       const details = document.createElement('details');
       details.className = 'review-details';
+      details.open = expanded.has(row.id);
       const summary = document.createElement('summary');
       summary.textContent = '查看申请详情';
       const facts = document.createElement('dl');
@@ -993,55 +1063,64 @@ function createAdmin() {
       originalLabel.textContent = 'PKCS#10 证书签名请求';
       original.append(originalLabel, csr);
       details.append(summary, facts, original);
-      attachCryptoDetails(details)(row, token);
+      const renderCrypto = attachCryptoDetails(details);
+      item.append(details);
+      renderCrypto(row, token);
       if (row.status === 'pending' || row.status === 'issued') {
         const button = document.createElement('button');
         button.type = 'button';
         button.dataset.id = row.id;
         button.dataset.action = row.status === 'pending' ? 'approve' : 'revoke';
-        button.className = row.status === 'issued' ? 'secondary' : '';
-        button.textContent = row.status === 'pending' ? '审批签发' : '停用证书';
-        button.setAttribute('aria-label', button.textContent + ' ' + row.username);
-        item.append(button);
+        button.dataset.username = row.username;
+        button.className = row.status === 'issued' ? 'request-action secondary' : 'request-action';
+        updateRequestAction(button);
+        item.insertBefore(button, details);
       }
-      item.append(details);
       return item;
     });
-    if (!rows.length) {
-      const empty = document.createElement('li');
-      empty.textContent = '暂无证书申请';
-      rows.push(empty);
-    }
     list.replaceChildren(...rows);
+    updateRequestVisibility();
+    if (focused) {
+      const row = rows.find((item) => item.dataset.requestId === focused && !item.hidden);
+      const destination = row?.querySelector('summary') ?? (pendingOnly ? pendingFilter : allFilter);
+      destination.focus({ preventScroll: true });
+    }
   }
 
-  async function refresh() {
-    if (!token || refreshing) return;
+  function refresh() {
+    if (!token) return;
+    if (refreshing) return refreshing;
     const current = token;
-    refreshing = true;
-    try {
-      const data = await api('state', { token: current });
+    refreshing = api('state', { token: current }).then((data) => {
       if (token === current && data.account.role === 'admin') render(data);
-    } catch (error) {
+    }).catch((error) => {
       if (token !== current) return;
       if (error.status === 401) {
         remember('');
         render(null);
       }
       showNotice(notice, error.message);
-    } finally {
-      refreshing = false;
-    }
+    }).finally(() => { refreshing = undefined; });
+    return refreshing;
+  }
+
+  for (const button of [allFilter, pendingFilter]) {
+    button.addEventListener('click', () => {
+      pendingOnly = button === pendingFilter;
+      updateRequestVisibility();
+    });
   }
 
   login.addEventListener('submit', async (event) => {
     event.preventDefault();
-    showNotice(notice);
+    showNotice(notice, '管理员正在登录…', 'pending');
     login.querySelector('button').disabled = true;
     try {
       const result = await api('login', { body: { username: 'admin', password: login.elements.password.value } });
       remember(result.token);
       login.reset();
+      showNotice(notice);
+      if (refreshing) await refreshing;
       await refresh();
     } catch (error) {
       showNotice(notice, error.message);
@@ -1052,18 +1131,28 @@ function createAdmin() {
   list.addEventListener('click', async (event) => {
     const button = event.target.closest('button[data-id]');
     if (!button) return;
-    showNotice(notice);
-    button.disabled = true;
+    const { action, id, username } = button.dataset;
+    if (working.has(id)) return;
+    const credential = token;
+    const approving = action === 'approve';
+    working.add(id);
+    updateRequestAction(button);
+    showNotice(notice, '正在处理 ' + username + ' 的证书…', 'pending');
     try {
-      await api(button.dataset.action, { token, body: { id: button.dataset.id } });
+      await api(action, { token: credential, body: { id } });
+      if (refreshing) await refreshing;
+      if (credential !== token) return;
+      showNotice(notice, approving ? '已为 ' + username + ' 签发证书。' : '已停用 ' + username + ' 的证书。', 'success');
       await refresh();
     } catch (error) {
-      showNotice(notice, error.message);
+      if (credential === token) showNotice(notice, error.message);
     } finally {
-      button.disabled = false;
+      working.delete(id);
+      const currentButton = list.querySelector('button[data-id="' + CSS.escape(id) + '"]');
+      if (currentButton) updateRequestAction(currentButton);
     }
   });
-  document.querySelector('#admin-logout').addEventListener('click', async () => {
+  logout.addEventListener('click', async () => {
     try {
       await api('logout', { token, body: {} });
       remember('');

@@ -86,8 +86,9 @@
         <form class="auth">
           <label>用户名<input name="username" autocomplete="username" minlength="3" maxlength="24" required></label>
           <label>密码<input name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required></label>
-          <div class="buttons"><button data-action="register" type="submit">注册</button><button data-action="login" class="secondary" type="submit">登录</button></div>
+          <div class="buttons"><button data-action="login" type="submit">登录</button><button data-action="register" class="secondary" type="submit">注册</button></div>
         </form>
+        <p class="notice" role="status" hidden></p>
         <div class="member-content" hidden>
           <div class="certificate">
             <div class="section-header"><h2>客户端证书</h2><span class="certificate-status badge">未申请</span></div>
@@ -97,6 +98,7 @@
               <li data-step="review"><strong>管理员审批与签发</strong><span></span></li>
               <li data-step="connect"><strong>持证连接聊天</strong><span></span></li>
             </ol>
+            <p class="certificate-recovery chat-status" role="status" hidden></p>
             <details class="certificate-info" hidden>
               <summary>查看申请与证书信息</summary>
               <dl></dl>
@@ -106,7 +108,7 @@
               <button type="button" class="generate">生成 CSR</button>
               <button type="button" class="request" hidden>提交证书申请</button>
               <button type="button" class="download secondary" hidden>下载证书</button>
-              <a class="review-link" href="#admin" hidden>打开审批页</a>
+              <a class="review-link" href="#admin" hidden>前往证书审批</a>
             </div>
             <details class="revoked-history" hidden>
               <summary>已停用证书</summary>
@@ -145,7 +147,6 @@
           </div>
           <button type="button" class="logout secondary">退出账号</button>
         </div>
-        <p class="notice" role="status" hidden></p>
       </section>
     </template>
 
@@ -170,20 +171,28 @@
     <section id="admin" data-page aria-labelledby="admin-heading" hidden>
       <header class="view-header">
         <div><h1 id="admin-heading">证书审批</h1><p>查看申请内容，签发或停用客户端证书。</p></div>
-        <span id="admin-status" class="badge">未登录</span>
+        <div class="buttons admin-account">
+          <span id="admin-status" class="badge">未登录</span>
+          <button id="admin-logout" class="secondary" type="button" hidden>退出管理员</button>
+        </div>
       </header>
-      <div class="card">
-      <form id="admin-login" class="admin-form">
+      <form id="admin-login" class="card admin-form approval-login">
         <label>管理员密码<input name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required></label>
         <button type="submit">登录管理员</button>
         <p>管理员账号为 admin，初始密码文件路径见启动终端。</p>
       </form>
-      <div id="admin-content" hidden>
-        <ul id="requests"></ul>
-        <button id="admin-logout" class="secondary" type="button">退出管理员</button>
-      </div>
       <p id="admin-notice" class="notice" role="status" hidden></p>
-      </div>
+      <section id="admin-content" class="card approval-queue" aria-labelledby="request-heading" hidden>
+        <div class="request-toolbar">
+          <h2 id="request-heading">证书申请</h2>
+          <div class="request-filters" role="group" aria-label="筛选申请">
+            <button id="requests-all" class="secondary" type="button" aria-pressed="true">全部 <span>0</span></button>
+            <button id="requests-pending" class="secondary" type="button" aria-pressed="false">待审批 <span>0</span></button>
+          </div>
+        </div>
+        <p id="requests-empty" class="request-empty" role="status" hidden></p>
+        <ul id="requests" aria-label="证书申请列表"></ul>
+      </section>
     </section>
 
     <section id="verify" data-page aria-labelledby="verify-heading" hidden>

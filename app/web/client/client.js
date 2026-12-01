@@ -12,15 +12,29 @@ const peerSelect = byId('chat-peer');
 const messageInput = byId('local-message');
 const messages = byId('local-messages');
 const unavailable = byId('client-unavailable');
-const feedback = byId('client-feedback');
+const certificateReview = byId('certificate-review');
+const drafts = new Map();
 const certificateLabels = { pending: '待审批', issued: '已签发', revoked: '已停用', expired: '已过期' };
 const connectionLabels = { offline: '离线', connecting: '正在握手', online: '已持证上线', rejected: '接入被拒绝' };
+const actionFeedback = {
+  request: [byId('certificate-feedback'), '正在生成并提交证书申请…'],
+  'probe-revoked': [byId('certificate-feedback'), '正在复核旧证书…'],
+  connect: [byId('connection-feedback'), '正在连接聊天服务…'],
+  disconnect: [byId('connection-feedback'), '正在断开连接…'],
+  negotiate: [byId('chat-feedback'), '正在发起会话密钥协商…'],
+  send: [byId('chat-feedback'), '正在发送加密消息…'],
+  'test-integrity': [byId('chat-feedback'), '正在发送篡改测试包…'],
+};
 let current;
 let busy = false;
+let lastActionNotice;
 let lastPeers = '';
 let lastMessages = '';
+let lastMessagePeer = '';
 let lastRevoked = '';
 let integritySent = '';
+let composingFor = '';
+let disconnectedPeer = '';
 
 function displayName(name) {
   if (name === 'alice') return 'Alice';
@@ -28,8 +42,9 @@ function displayName(name) {
   return name;
 }
 
-function notice(element, text = '') {
+function notice(element, text = '', state = '') {
   if (element.textContent !== text) element.textContent = text;
+  if (element.dataset.state !== state) element.dataset.state = state;
   element.hidden = !text;
 }
 
@@ -52,16 +67,22 @@ function fields(list, entries) {
   }));
 }
 
-function renderMessages(username, history, peer) {
+function renderMessages(username, history, peer, emptyText) {
   const visible = peer ? history.filter((message) => message.from === peer || message.to === peer) : history;
-  const key = JSON.stringify(visible);
+  const key = JSON.stringify([peer, visible.length ? visible : emptyText]);
   if (key === lastMessages) return;
   lastMessages = key;
-  const follow = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 32;
+  const scrollTop = messages.scrollTop;
+  const follow = lastMessagePeer !== peer || messages.scrollHeight - scrollTop - messages.clientHeight < 32;
+  lastMessagePeer = peer;
+  const expanded = new Set([...messages.querySelectorAll('li details[open]')].map(
+    (details) => details.parentElement.dataset.ciphertext,
+  ));
   const rows = visible.map((message) => {
     const item = document.createElement('li');
     const own = message.from === username;
     item.classList.toggle('own', own);
+    item.dataset.ciphertext = message.ciphertextPreview;
     const participant = document.createElement('span');
     participant.className = 'message-participant';
     const time = new Date(message.time).toLocaleTimeString('zh-CN', { hour12: false });
@@ -69,6 +90,7 @@ function renderMessages(username, history, peer) {
     const body = document.createElement('span');
     body.textContent = message.text;
     const evidence = document.createElement('details');
+    evidence.open = expanded.has(message.ciphertextPreview);
     const summary = document.createElement('summary');
     summary.textContent = '密文片段 · 序号 ' + message.sequence;
     const ciphertext = document.createElement('code');
@@ -80,11 +102,11 @@ function renderMessages(username, history, peer) {
   if (!rows.length) {
     const empty = document.createElement('li');
     empty.className = 'local-empty-messages';
-    empty.textContent = '暂无消息';
+    empty.textContent = emptyText;
     rows.push(empty);
   }
   messages.replaceChildren(...rows);
-  if (follow) messages.scrollTop = messages.scrollHeight;
+  messages.scrollTop = follow ? messages.scrollHeight : scrollTop;
 }
 
 function renderRevoked(history, serviceAvailable) {
@@ -108,11 +130,14 @@ function render() {
   byId('client-title').textContent = title;
   document.title = title + ' · 数字认证实验台';
   byId('client-process').textContent = '独立进程 PID ' + pid;
-  if (/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(adminOrigin)) {
+  byId('client-process-info').hidden = false;
+  const hasAdminOrigin = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(adminOrigin);
+  if (hasAdminOrigin) {
     const adminLink = byId('open-admin');
     const evidenceLink = byId('open-evidence');
     const verifyLink = byId('open-verify');
     adminLink.href = adminOrigin + '/#admin';
+    certificateReview.href = adminLink.href;
     evidenceLink.href = adminOrigin + '/#evidence';
     verifyLink.href = adminOrigin + '/#verify';
     adminLink.hidden = evidenceLink.hidden = verifyLink.hidden = false;
@@ -120,6 +145,7 @@ function render() {
   notice(unavailable, serviceAvailable ? '' : '暂时联系不到服务端。重启服务端后可重新持证连接。');
 
   const certificateStatus = certificate?.status;
+  const needsReplacement = ['revoked', 'expired'].includes(certificateStatus);
   badge(byId('client-certificate-status'), certificateLabels[certificateStatus] ?? '未申请', certificateStatus);
   byId('client-certificate-details').hidden = !certificate;
   fields(byId('client-certificate-fields'), [
@@ -128,18 +154,19 @@ function render() {
   ]);
   const remaining = Date.parse(certificate?.expires_at) - Date.now();
   const expiresSoon = remaining > 0 && remaining <= 24 * 60 * 60 * 1000;
-  byId('certificate-help').textContent = {
-    pending: '请在「证书审批」中签发此申请。',
+  notice(byId('certificate-help'), {
+    pending: '申请已提交，等待管理员签发。',
     issued: expiresSoon ? '证书将在 24 小时内到期。' : '证书已签发，可以持证连接。',
-    revoked: '可以用旧证书验证重连拒绝，也可以重新申请。',
-    expired: '证书已过期。重新申请并获签后即可重新连接。',
-  }[certificateStatus] ?? '本客户端生成私钥并提交 CSR。';
-  requestButton.textContent = ['revoked', 'expired'].includes(certificateStatus) ? '重新申请证书' : '生成 CSR 并申请';
+    revoked: '这张证书已停用。请重新申请，获签后再持证连接。',
+    expired: '这张证书已过期。请重新申请，获签后再持证连接。',
+  }[certificateStatus] ?? '本客户端生成私钥并提交 CSR。');
+  requestButton.textContent = needsReplacement ? '重新申请证书' : '生成 CSR 并申请';
   requestButton.disabled = busy || !serviceAvailable || certificateStatus === 'pending' || certificateStatus === 'issued';
+  certificateReview.hidden = !hasAdminOrigin || !(needsReplacement || certificateStatus === 'pending');
   renderRevoked(revokedHistory, serviceAvailable);
 
-  const phase = chat?.phase ?? 'offline';
-  const online = phase === 'online' && serviceAvailable;
+  const phase = serviceAvailable ? chat?.phase ?? 'offline' : 'offline';
+  const online = phase === 'online';
   badge(byId('connection-status'), connectionLabels[phase],
     { online: 'issued', connecting: 'pending', rejected: 'revoked' }[phase]);
   byId('connection-detail').textContent = chat?.detail || '等待持证连接。';
@@ -149,15 +176,26 @@ function render() {
   disconnectButton.disabled = busy || !['online', 'connecting'].includes(phase);
 
   const availablePeers = online ? peers : [];
-  const options = JSON.stringify(availablePeers);
+  const options = JSON.stringify([online, availablePeers]);
   if (options !== lastPeers) {
     const previous = peerSelect.value;
     const choices = availablePeers.map((user) => new Option(displayName(user), user));
-    peerSelect.replaceChildren(...(choices.length ? choices : [new Option('等待对方上线', '')]));
+    const prompt = choices.length ? '请选择收件人' : online ? '等待对方上线' : '等待持证连接';
+    peerSelect.replaceChildren(new Option(prompt, ''), ...choices);
     if (availablePeers.includes(previous)) peerSelect.value = previous;
+    else if (online && previous) disconnectedPeer = previous;
     lastPeers = options;
   }
   const peer = peerSelect.value;
+  if (!online || peer) disconnectedPeer = '';
+  let peerNotice = '';
+  if (disconnectedPeer) {
+    const presence = availablePeers.includes(disconnectedPeer) ? ' 已重新上线。' : ' 已离线。';
+    const next = availablePeers.length ? '请重新选择收件人。' : '请等待对方重新上线。';
+    const saved = drafts.has(disconnectedPeer) ? '发给该收件人的草稿已保留。' : '';
+    peerNotice = displayName(disconnectedPeer) + presence + next + saved;
+  }
+  notice(byId('peer-feedback'), peerNotice);
   const sessions = chat?.secure ?? {};
   const session = Object.hasOwn(sessions, peer) ? sessions[peer] : undefined;
   const ready = online && session?.phase === 'ready';
@@ -169,7 +207,14 @@ function render() {
     ['成功解密', session?.received], ['完整性拒绝', session?.rejected],
   ]);
   peerSelect.disabled = busy || !availablePeers.length;
-  negotiateButton.disabled = busy || !online || !peer || ready;
+  const canNegotiate = online && Boolean(peer) && !session;
+  negotiateButton.disabled = busy || !canNegotiate;
+  negotiateButton.classList.toggle('secondary', !canNegotiate);
+  if (composingFor !== peer) {
+    composingFor = peer;
+    messageInput.value = drafts.get(peer) ?? '';
+    byId('local-session-details').open = false;
+  }
   messageInput.disabled = !ready;
   sendButton.disabled = busy || !ready;
   integrityButton.disabled = busy || !ready;
@@ -177,7 +222,12 @@ function render() {
     ? '完整性校验已拒收 ' + session.rejected + ' 条消息。'
     : integritySent === session?.id ? '篡改测试包已发送，请在对端查看拒收结果。' : '';
   notice(byId('local-integrity-result'), integrityMessage);
-  renderMessages(username, chat?.messages ?? [], peer);
+  const emptyText = !online ? '持证连接后即可开始聊天。'
+    : !availablePeers.length ? '请让另一端持证上线。'
+    : !peer ? '选择在线收件人后即可协商会话。'
+    : ready ? '会话已就绪，可以发送第一条消息。'
+    : '完成会话密钥协商后可以发送消息。';
+  renderMessages(username, chat?.messages ?? [], peer, emptyText);
 }
 
 async function api(route, body) {
@@ -213,19 +263,24 @@ function refresh() {
 
 async function perform(command, body = {}) {
   if (busy) return false;
+  const [feedback, progress] = actionFeedback[command];
+  if (lastActionNotice && lastActionNotice !== feedback) notice(lastActionNotice);
+  lastActionNotice = feedback;
   busy = true;
-  notice(feedback);
+  notice(feedback, progress, 'pending');
   render();
+  let failure = '';
   try {
     return await api(command, body);
   } catch (error) {
-    notice(feedback, error.message);
+    failure = error.message;
     return false;
   } finally {
     if (refreshing) await refreshing;
     await refresh();
     busy = false;
     render();
+    notice(feedback, failure);
   }
 }
 
@@ -234,6 +289,11 @@ connectButton.addEventListener('click', () => { void perform('connect'); });
 disconnectButton.addEventListener('click', () => { void perform('disconnect'); });
 negotiateButton.addEventListener('click', () => { void perform('negotiate', { peer: peerSelect.value }); });
 peerSelect.addEventListener('change', render);
+messageInput.addEventListener('input', () => {
+  if (!composingFor) return;
+  if (messageInput.value) drafts.set(composingFor, messageInput.value);
+  else drafts.delete(composingFor);
+});
 integrityButton.addEventListener('click', async () => {
   const sessionId = current?.chat?.secure?.[peerSelect.value]?.id;
   if (await perform('test-integrity', { peer: peerSelect.value })) {
@@ -254,11 +314,13 @@ revokedButton.addEventListener('click', async () => {
 });
 byId('local-send-form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  const peer = peerSelect.value;
   const text = messageInput.value;
-  if (await perform('send', { peer: peerSelect.value, text })) {
-    if (messageInput.value === text) messageInput.value = '';
-    messageInput.focus();
-  }
+  if (!(await perform('send', { peer, text }))) return;
+  if (drafts.get(peer) === text) drafts.delete(peer);
+  if (peerSelect.value !== peer) return;
+  if (messageInput.value === text) messageInput.value = '';
+  messageInput.focus();
 });
 
 void refresh();

@@ -19,6 +19,7 @@
   --warning-soft: #faedd7;
   --danger: #943c42;
   --danger-soft: #f7e7e6;
+  --card-shadow: 0 2px 5px rgb(43 31 46 / 5%);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -90,6 +91,7 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
 }
 
 .workspace { min-width: 0; padding: 31px clamp(16px, 3vw, 48px); }
+.workspace > [data-page] { max-width: 1160px; margin-inline: auto; }
 .view-header, .section-header, .panel-actions {
   display: flex;
   flex-wrap: wrap;
@@ -104,7 +106,14 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
 .client-nav-header h2 { padding-inline: 8px; font-size: 14px; color: var(--muted); }
 .client-nav-header button { font-size: 13px; }
 .client-links { display: grid; gap: 6px; margin-top: 8px; }
-.card { min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.card {
+  min-width: 0;
+  padding: clamp(14px, 1.5vw, 22px);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+}
 .panel-actions { justify-content: flex-end; }
 .close-client { min-height: 34px; padding: 4px 8px; font-size: 13px; }
 .auth, .member-content, .admin-form { display: grid; gap: 12px; margin-top: 14px; }
@@ -153,17 +162,28 @@ button:disabled, input:disabled, select:disabled { opacity: .6; cursor: default;
 .badge[data-state="revoked"], .badge[data-state="expired"] { color: var(--danger); background: var(--danger-soft); }
 
 .certificate, .chat { padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
-.certificate-steps { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 7px; }
+.certificate-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 8px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+}
 .certificate-steps li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
-  align-items: baseline;
-  gap: 4px 8px;
-  padding-left: 9px;
-  border-left: 2px solid var(--border-strong);
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-subtle);
   font-size: 13px;
 }
-.certificate-steps li[data-done="true"] { border-color: var(--success); }
+.certificate-steps li[data-done="true"] { border-inline-start-color: var(--success); }
+.certificate-steps li[aria-current="step"] { border-inline-start-color: var(--accent); background: var(--accent-soft); }
 .certificate-steps li span { color: var(--muted); overflow-wrap: anywhere; }
 .certificate-actions, .chat-status, .certificate-info { margin-top: 9px; }
 .review-link { font-size: 13px; }
@@ -175,7 +195,17 @@ dd { margin: 0; overflow-wrap: anywhere; }
 pre { border: 1px solid var(--border); border-radius: 7px; background: var(--surface-subtle); padding: 11px; overflow: auto; max-height: 360px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-status, .notice { font-size: 13px; }
 .notice { margin-top: 9px; color: var(--danger); }
-.member .logout, #admin-logout { justify-self: start; }
+.notice[data-state="pending"] { color: var(--muted); }
+.notice[data-state="success"] { color: var(--success); }
+#admin-notice {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+}
+#admin-notice[data-state="pending"] { background: var(--surface-subtle); }
+#admin-notice[data-state="success"] { background: var(--success-soft); }
+.member .logout { justify-self: start; }
 .messages {
   height: clamp(180px, 28vh, 320px);
   overflow: auto;
@@ -194,23 +224,73 @@ pre { border: 1px solid var(--border); border-radius: 7px; background: var(--sur
 .message-participant { color: var(--accent-text); font-size: 12px; font-weight: 650; }
 .message-form { display: grid; grid-template-columns: minmax(96px, 1fr) minmax(100px, 2fr) auto; align-items: end; gap: 6px; }
 
-.local-client { max-width: 1300px; margin-inline: auto; }
+.local-client { max-width: 1376px; margin-inline: auto; }
+.client-header {
+  gap: 12px 24px;
+  margin-bottom: 20px;
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--border);
+}
+.process-info { margin-top: 5px; }
+.process-info p { margin-top: 0; }
+.service-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.service-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 650;
+  text-decoration: none;
+}
+.service-links a:hover { background: var(--accent-soft); }
 .local-client > .notice { margin: 0 0 12px; }
-.local-client > .notice:last-child { margin: 10px 0 0; }
-.local-client-grid { display: grid; grid-template-columns: minmax(250px, 1fr) minmax(0, 2fr); gap: 14px; }
-.local-client-column, .local-client-section { display: grid; gap: 10px; align-content: start; }
-.local-client-section > button { justify-self: start; }
+.local-client-grid { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 2fr); gap: 16px; }
+.local-client-column, .local-client-section { display: grid; gap: 12px; align-content: start; min-width: 0; }
 #local-revoked-select, #local-revoked-probe, #local-revoked-result { margin-top: 6px; }
-.local-client-section .chat-status { margin: 0; }
-.local-client-section .messages { margin: 0; height: clamp(220px, 44vh, 500px); }
-.local-client-section:has(> details[open]) .messages { height: clamp(150px, calc(100dvh - 495px), 380px); }
-.local-client-section .messages li { white-space: pre-wrap; }
-.local-client-section .messages details { margin-top: 4px; }
-.local-client-section .local-empty-messages { color: var(--muted); background: transparent; }
+.local-client-section .chat-status, .local-client-section .notice { margin: 0; }
+.conversation { gap: 12px; }
+.conversation-peer {
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.conversation .messages {
+  height: clamp(230px, 43svh, 460px);
+  margin: 0;
+  padding: 12px;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.conversation .messages li { padding: 8px 11px; white-space: pre-wrap; }
+.conversation .messages details { margin-top: 4px; }
+.conversation .local-empty-messages {
+  align-self: center;
+  margin-block: auto;
+  color: var(--muted);
+  background: transparent;
+  text-align: center;
+}
+.conversation-details {
+  padding: 5px 11px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.conversation-details > summary { padding-block: 5px 2px; font-weight: 650; }
+.conversation-details > button { margin-top: 3px; }
 .local-peer-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.conversation-compose input, .conversation-compose button { min-height: 42px; }
 @media (max-width: 760px) {
   .local-client-grid { grid-template-columns: minmax(0, 1fr); }
-  .local-client-section .messages { height: clamp(150px, 25vh, 260px); }
+  .conversation .messages { height: clamp(180px, 29svh, 280px); }
 }
 
 .admin-form { grid-template-columns: minmax(130px, 280px) auto; align-items: end; justify-content: start; margin-top: 0; }
@@ -241,10 +321,57 @@ pre { border: 1px solid var(--border); border-radius: 7px; background: var(--sur
 }
 #verify-result { margin-top: 12px; }
 #verify-checks { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
-#requests { margin: 0 0 12px; padding: 0; list-style: none; }
-#requests li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--border); padding: 10px 0; }
-#requests li .badge { margin-left: 5px; }
-.review-details { flex: 0 0 100%; }
+.approval-login { max-width: 550px; }
+.approval-login:not([hidden]) { margin-bottom: 12px; }
+.admin-account button { font-size: 14px; }
+.approval-queue { display: grid; gap: 14px; }
+.request-toolbar, .request-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.request-toolbar { justify-content: space-between; }
+.request-filters {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.request-filters button {
+  min-height: 36px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 14px;
+}
+.request-filters button[aria-pressed="true"] {
+  border-color: #c7bbdd;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.request-filters span { padding-inline-start: 3px; font-variant-numeric: tabular-nums; }
+#requests { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; }
+.request-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px 16px;
+  padding: 12px 13px;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--border-strong);
+  border-radius: 10px;
+}
+.request-row[data-state="pending"] { border-inline-start-color: var(--accent); }
+.request-title strong { font-size: 16px; overflow-wrap: anywhere; }
+.request-time { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
+.request-action { white-space: nowrap; }
+.request-action[data-action="revoke"] { border-color: #d5aeb0; color: var(--danger); }
+.request-action[data-action="revoke"]:hover:not(:disabled) { background: var(--danger-soft); }
+.review-details { grid-column: 1 / -1; min-width: 0; padding-top: 4px; border-top: 1px solid var(--border); }
+.request-empty { padding: 13px; border-radius: 8px; background: var(--surface-subtle); color: var(--muted); }
 .results-scroll { overflow: auto; }
 table { border-collapse: collapse; width: 100%; margin-top: 6px; text-align: left; font-size: 14px; }
 th, td { padding: 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
@@ -296,5 +423,7 @@ footer { margin-top: 16px; }
 @media (max-width: 460px) {
   .auth, .message-form { grid-template-columns: minmax(0, 1fr); }
   .admin-form { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
-  .certificate-steps li { grid-template-columns: minmax(0, 1fr); }
+  .side-nav a { min-height: 40px; }
+  .request-row { gap: 8px 10px; padding-inline: 10px; }
+  .request-action { padding-inline: 9px; }
 }
