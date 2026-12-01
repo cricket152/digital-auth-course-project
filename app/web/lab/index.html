@@ -9,70 +9,128 @@
 </head>
 <body>
   <div class="app-shell">
-    <aside class="sidebar" aria-label="实验台导航">
-      <a class="brand" href="#start">数字认证实验台</a>
-      <nav class="side-nav" aria-label="主要导航">
-        <a href="#start" data-nav="start" aria-current="page">实验概览</a>
-        <a href="#admin" data-nav="admin">证书审批 <span id="pending-count" hidden></span></a>
-        <a href="#verify" data-nav="verify">证书在线查验</a>
-        <a href="#tls" data-nav="tls">TLS 对照</a>
-        <a href="#evidence" data-nav="evidence">认证记录</a>
-        <section class="client-nav" aria-labelledby="client-nav-heading">
-          <div class="client-nav-header">
-            <h2 id="client-nav-heading">客户端与聊天</h2>
-            <button id="add-client" class="secondary" type="button">＋ 添加客户端</button>
+    <header class="app-header">
+      <div class="app-bar">
+        <a class="brand" href="#start"><span class="workspace-mark" aria-hidden="true"></span>数字认证实验台</a>
+        <nav class="side-nav" aria-label="主要导航">
+          <a href="#start" data-nav="start" aria-current="page">
+            <span class="nav-selection" aria-hidden="true"></span>
+            <span class="symbol" aria-hidden="true">dashboard</span>实验概览
+          </a>
+          <a href="#admin" data-nav="admin">
+            <span class="nav-selection" aria-hidden="true"></span>
+            <span class="symbol" aria-hidden="true">verified_user</span>证书审批 <span id="pending-count" hidden></span>
+          </a>
+          <a href="#verify" data-nav="verify">
+            <span class="nav-selection" aria-hidden="true"></span>
+            <span class="symbol" aria-hidden="true">fact_check</span>证书在线查验
+          </a>
+          <a href="#tls" data-nav="tls">
+            <span class="nav-selection" aria-hidden="true"></span>
+            <span class="symbol" aria-hidden="true">compare_arrows</span>TLS 对照
+          </a>
+          <a href="#evidence" data-nav="evidence">
+            <span class="nav-selection" aria-hidden="true"></span>
+            <span class="symbol" aria-hidden="true">history</span>认证记录
+          </a>
+        </nav>
+      </div>
+      <nav class="client-nav" aria-labelledby="client-nav-heading">
+        <div class="client-nav-header">
+          <h2 id="client-nav-heading">客户端与聊天</h2>
+          <button id="add-client" class="secondary icon-action" type="button">
+            <span class="symbol" aria-hidden="true">add</span>添加客户端
+          </button>
+        </div>
+        <div id="client-links" class="client-links"></div>
+        <div id="standalone-links" hidden>
+          <a href="#clients" data-nav="clients">管理客户端</a>
+          <div id="standalone-client-pages" class="client-links">
+            <a data-username="alice" href="http://127.0.0.1:18450/" target="_blank" rel="noopener">Alice 客户端</a>
+            <a data-username="bob" href="http://127.0.0.1:18451/" target="_blank" rel="noopener">Bob 客户端</a>
           </div>
-          <div id="client-links" class="client-links"></div>
-          <div id="standalone-links" hidden>
-            <a href="#clients" data-nav="clients">管理客户端</a>
-            <div id="standalone-client-pages" class="client-links">
-              <a data-username="alice" href="http://127.0.0.1:18450/" target="_blank" rel="noopener">Alice 客户端</a>
-              <a data-username="bob" href="http://127.0.0.1:18451/" target="_blank" rel="noopener">Bob 客户端</a>
-            </div>
-          </div>
-        </section>
+        </div>
       </nav>
-    </aside>
+    </header>
 
     <main class="workspace">
       <section id="start" data-page aria-labelledby="start-heading">
-        <header class="view-header">
-          <div><h1 id="start-heading">证书认证与安全聊天</h1>
-          <p>在一台电脑上操作多个客户端，查看证书签发、双向 TLS 和停用重连的实际结果。</p></div>
-          <button id="start-experiment" type="button">开始实验</button>
+        <header class="overview-hero">
+          <div class="overview-copy">
+            <h1 id="start-heading"><span>证书认证</span><span>与安全聊天</span></h1>
+            <div class="buttons">
+              <button id="start-experiment" class="icon-action" type="button">
+                <span class="symbol" aria-hidden="true">play_arrow</span>开始实验
+              </button>
+              <a class="button-link secondary icon-action" href="#admin">
+                <span class="symbol" aria-hidden="true">verified_user</span>前往证书审批
+              </a>
+            </div>
+          </div>
+          <div class="overview-art" aria-hidden="true">
+            <span class="art-orbit art-orbit-blue"></span>
+            <span class="art-orbit art-orbit-green"></span>
+            <span class="art-orbit art-orbit-red"></span>
+            <span class="art-orbit art-orbit-yellow"></span>
+            <div class="art-panel art-certificate">
+              <span class="art-seal"></span>
+              <span class="art-lines"></span>
+            </div>
+            <div class="art-panel art-message">
+              <span class="art-bubble"></span>
+              <span class="art-key"></span>
+            </div>
+          </div>
         </header>
-        <ol class="experiment-steps">
-          <li class="card"><a href="#clients">注册客户端与生成 CSR</a><p>让两个账号各自生成密钥，查看公钥和 CSR 签名验证结果，再提交申请。</p></li>
-          <li class="card"><a href="#admin">审批签发与停用</a><p>管理员核对申请，签发证书。停用后可以用旧证书重新发起连接。</p></li>
-          <li class="card"><a href="#clients">持证连接、密钥协商与换证</a><p>两端上线后用证书认证对方，协商会话密钥并互发加密消息。换证上线后可重新协商。</p></li>
-          <li class="card"><a href="#tls">运行 TLS 对照</a><p>检查单向 TLS、双向 TLS 与自签名服务器的不同信任结果。</p></li>
-          <li class="card"><a href="#evidence">核对认证记录</a><p>用申请编号、证书指纹和连接编号串起签发、接入与消息转发。</p></li>
+        <ol class="experiment-steps" role="list">
+          <li class="card">
+            <a href="#clients"><span class="symbol" aria-hidden="true">description</span>申请证书</a>
+            <p>注册客户端，生成并提交 CSR</p>
+          </li>
+          <li class="card">
+            <a href="#admin"><span class="symbol" aria-hidden="true">verified_user</span>审批证书</a>
+            <p>签发或停用证书</p>
+          </li>
+          <li class="card">
+            <a href="#clients"><span class="symbol" aria-hidden="true">forum</span>加密聊天</a>
+            <p>持证上线，协商会话密钥</p>
+          </li>
         </ol>
+        <div class="overview-tools">
+          <a class="tool-link" href="#tls">
+            <span class="symbol" aria-hidden="true">compare_arrows</span>
+            <strong>运行 TLS 对照</strong>
+          </a>
+          <a class="tool-link" href="#evidence">
+            <span class="symbol" aria-hidden="true">history</span>
+            <strong>核对认证记录</strong>
+          </a>
+        </div>
       </section>
 
       <section id="clients" data-page aria-labelledby="client-heading" hidden>
         <header class="view-header">
           <h1 id="client-heading" tabindex="-1">客户端与聊天</h1>
         </header>
-        <p id="empty-clients" class="card" hidden>当前没有客户端，点击侧栏的「添加客户端」开始。</p>
+        <p id="empty-clients" class="card" hidden>添加客户端后即可开始实验。</p>
         <div id="standalone-clients" class="card" hidden>
-          <p>每个客户端有独立网页和运行目录。停止客户端后，可以重新启动并继续使用该账号的证书。</p>
-          <p id="local-client-sign-in"><a href="#admin">登录管理员</a>后可添加、启动和停止客户端。在终端单独启动的客户端请使用终端给出的网页地址。</p>
+          <p id="local-client-sign-in">请先<a href="#admin">登录管理员</a>。</p>
           <div id="local-client-controls" hidden>
             <form id="local-client-form" class="admin-form">
               <label>客户端账号
                 <input name="username" placeholder="例如 charlie" required minlength="3" maxlength="24"
-                       pattern="[A-Za-z0-9][A-Za-z0-9_]{2,23}" autocomplete="off" spellcheck="false">
+                       pattern="[A-Za-z0-9][A-Za-z0-9_]{2,23}" autocomplete="off" spellcheck="false"
+                       aria-describedby="local-client-username-hint">
               </label>
               <label>网页端口（可选）
                 <input name="port" type="number" min="1024" max="65535" placeholder="自动分配">
               </label>
               <button type="submit">添加客户端</button>
-              <p>账号使用 3–24 位英文字母、数字或下划线，首位为字母或数字。</p>
+              <p id="local-client-username-hint">3–24 位英文字母、数字或下划线，以字母或数字开头。</p>
             </form>
             <p id="local-client-notice" class="notice" role="status" hidden></p>
             <ul id="managed-client-list" aria-label="客户端进程"></ul>
-            <p id="local-client-manual" hidden>从终端单独启动的客户端由对应终端管理，网页地址见终端输出。</p>
+            <p id="local-client-manual" hidden>手动启动的客户端请在终端管理，地址见终端输出。</p>
           </div>
         </div>
         <div id="members"></div>
@@ -93,10 +151,10 @@
           <div class="certificate">
             <div class="section-header"><h2>客户端证书</h2><span class="certificate-status badge">未申请</span></div>
             <ol class="certificate-steps" aria-label="证书申请进度">
-              <li data-step="generate"><strong>生成密钥与 CSR</strong><span></span></li>
-              <li data-step="submit"><strong>提交证书申请</strong><span></span></li>
-              <li data-step="review"><strong>管理员审批与签发</strong><span></span></li>
-              <li data-step="connect"><strong>持证连接聊天</strong><span></span></li>
+              <li data-step="generate"><strong>生成密钥和 CSR</strong><span></span></li>
+              <li data-step="submit"><strong>提交申请</strong><span></span></li>
+              <li data-step="review"><strong>签发证书</strong><span></span></li>
+              <li data-step="connect"><strong>持证连接</strong><span></span></li>
             </ol>
             <p class="certificate-recovery chat-status" role="status" hidden></p>
             <details class="certificate-info" hidden>
@@ -117,10 +175,10 @@
           </div>
           <div class="chat">
             <div class="section-header">
-              <h2>持证加密聊天</h2>
+              <h2>加密聊天</h2>
               <button type="button" class="connect secondary" disabled>连接</button>
             </div>
-            <p class="chat-status" role="status">等待证书签发</p>
+            <p class="chat-status" role="status" hidden></p>
             <ol class="messages" aria-label="聊天记录" aria-live="polite"></ol>
             <form class="message-form">
               <label>收件人<select name="to" required disabled><option value="">等待对方连接</option></select></label>
@@ -132,7 +190,7 @@
                 <button type="button" class="negotiate secondary" disabled>协商会话密钥</button>
                 <button type="button" class="test-integrity secondary" disabled>发送篡改测试包</button>
               </div>
-              <p class="secure-status" role="status">等待选择在线收件人</p>
+              <p class="secure-status" role="status" hidden></p>
               <section class="secure-sessions" aria-label="本端会话" hidden>
                 <h4>本端会话</h4>
                 <div class="secure-session-list"></div>
@@ -155,13 +213,11 @@
         <p class="crypto-status" role="status"></p>
         <div class="crypto-content" hidden>
           <h3>CSR 解析与校验</h3>
-          <p class="crypto-explanation">用 CSR 内的公钥验证请求的签名。</p>
           <dl class="csr-facts"></dl>
           <details><summary>公钥 PEM</summary><pre class="public-pem"></pre></details>
           <details><summary>CSR 签名值（十六进制）</summary><pre class="signature-hex"></pre></details>
           <div class="signed-certificate" hidden>
             <h3>签发证书与公钥比对</h3>
-            <p class="crypto-explanation">用实验 CA 的公钥验签，再核对两份公钥的 SHA-256 摘要。</p>
             <dl class="signed-facts"></dl>
           </div>
         </div>
@@ -170,36 +226,38 @@
 
     <section id="admin" data-page aria-labelledby="admin-heading" hidden>
       <header class="view-header">
-        <div><h1 id="admin-heading">证书审批</h1><p>查看申请内容，签发或停用客户端证书。</p></div>
+        <h1 id="admin-heading">证书审批</h1>
         <div class="buttons admin-account">
           <span id="admin-status" class="badge">未登录</span>
           <button id="admin-logout" class="secondary" type="button" hidden>退出管理员</button>
         </div>
       </header>
       <form id="admin-login" class="card admin-form approval-login">
-        <label>管理员密码<input name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required></label>
+        <label>管理员密码<input name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" aria-describedby="admin-password-hint" required></label>
         <button type="submit">登录管理员</button>
-        <p>管理员账号为 admin，初始密码文件路径见启动终端。</p>
+        <p id="admin-password-hint">初始密码文件路径见启动终端。</p>
       </form>
       <p id="admin-notice" class="notice" role="status" hidden></p>
-      <section id="admin-content" class="card approval-queue" aria-labelledby="request-heading" hidden>
-        <div class="request-toolbar">
+      <section id="admin-content" class="approval-workspace" aria-labelledby="request-heading" hidden>
+        <aside class="card request-toolbar">
           <h2 id="request-heading">证书申请</h2>
           <div class="request-filters" role="group" aria-label="筛选申请">
             <button id="requests-all" class="secondary" type="button" aria-pressed="true">全部 <span>0</span></button>
             <button id="requests-pending" class="secondary" type="button" aria-pressed="false">待审批 <span>0</span></button>
           </div>
+        </aside>
+        <div class="card approval-queue">
+          <p id="requests-empty" class="request-empty" role="status" hidden></p>
+          <ul id="requests" aria-label="证书申请列表"></ul>
         </div>
-        <p id="requests-empty" class="request-empty" role="status" hidden></p>
-        <ul id="requests" aria-label="证书申请列表"></ul>
       </section>
     </section>
 
     <section id="verify" data-page aria-labelledby="verify-heading" hidden>
       <header class="view-header">
-        <div><h1 id="verify-heading">证书在线查验</h1><p>检查实验 CA 签名、证书有效期和当前登记状态。</p></div>
+        <h1 id="verify-heading">证书在线查验</h1>
       </header>
-      <p id="verify-locked" class="card">请先在<a href="#admin">证书审批</a>登录管理员。</p>
+      <p id="verify-locked" class="card">请先<a href="#admin">登录管理员</a>。</p>
       <div id="verify-content" hidden>
         <div class="verify-forms">
           <form id="verify-record" class="card">
@@ -208,7 +266,7 @@
             <button type="submit">查验登记证书</button>
           </form>
           <form id="verify-pem" class="card">
-            <label for="verify-file">从文件读取公开证书（PEM）</label>
+            <label for="verify-file">读取 PEM 文件</label>
             <input id="verify-file" type="file" accept=".pem,.crt,.cer">
             <label for="verify-input">PEM 公开证书</label>
             <textarea id="verify-input" name="pem" rows="4" maxlength="7500" required spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
@@ -222,15 +280,15 @@
             <span id="verify-decision" class="badge" role="status"></span>
           </div>
           <dl id="verify-checks"></dl>
-          <details open><summary>证书详情</summary><dl id="verify-details"></dl></details>
+          <details><summary>证书详情</summary><dl id="verify-details"></dl></details>
         </section>
       </div>
     </section>
 
     <section id="evidence" data-page aria-labelledby="evidence-heading" hidden>
-      <header class="view-header"><div><h1 id="evidence-heading">认证记录</h1><p>核对申请签发、TLS 握手、密钥协商帧和密文转发的服务端记录。</p></div></header>
+      <header class="view-header"><h1 id="evidence-heading">认证记录</h1></header>
       <div class="card">
-        <p id="evidence-locked">请先在<a href="#admin">证书审批</a>登录管理员。</p>
+        <p id="evidence-locked">请先<a href="#admin">登录管理员</a>。</p>
         <div id="evidence-content" hidden>
           <div class="evidence-toolbar">
             <label for="evidence-run">演示场次<select id="evidence-run"></select></label>
@@ -238,7 +296,7 @@
           </div>
           <p id="evidence-notice" class="notice" role="status" hidden></p>
           <p id="evidence-storage" class="notice" role="status" hidden></p>
-          <p id="evidence-empty" class="evidence-count" hidden>此场次暂时没有认证记录。</p>
+          <p id="evidence-empty" class="evidence-count" hidden>暂无认证记录。</p>
           <div class="evidence-toolbar evidence-search">
             <label for="evidence-filter">筛选记录<input id="evidence-filter" type="search" placeholder="账号、申请编号、会话编号或 #连接编号"></label>
             <button id="download-evidence" class="secondary" type="button">下载筛选记录</button>
@@ -254,8 +312,10 @@
 
     <section id="tls" data-page aria-labelledby="tls-heading" hidden>
       <header class="view-header">
-        <div><h1 id="tls-heading">TLS 与信任对照</h1><p>发起实际连接，比较单向、双向 TLS 和自签名证书的信任结果。</p></div>
-        <button id="compare" type="button">运行对照</button>
+        <h1 id="tls-heading">TLS 与信任对照</h1>
+        <button id="compare" class="icon-action" type="button">
+          <span class="symbol" aria-hidden="true">compare_arrows</span>运行对照
+        </button>
       </header>
       <div class="card">
       <p id="compare-status" class="notice" role="status" hidden></p>
@@ -265,7 +325,6 @@
       </table></div>
       </div>
     </section>
-      <footer>本机客户端代理持证连接聊天服务。实验私钥保存在本机运行目录。</footer>
     </main>
   </div>
 </body>

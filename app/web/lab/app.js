@@ -48,7 +48,45 @@ const clientHeading = document.querySelector('#client-heading');
 const addClientButton = document.querySelector('#add-client');
 const clientLinks = document.querySelector('#client-links');
 const standalone = document.body.hasAttribute('data-standalone');
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let selectedClient;
+let requestedHash;
+let activeTransition;
+let navSelectionAnimation;
+
+function transitionView(type, update) {
+  if (activeTransition) {
+    const { transition, commit } = activeTransition;
+    activeTransition = undefined;
+    transition.skipTransition();
+    commit();
+    update();
+    return;
+  }
+  if (reducedMotion.matches || document.hidden || !document.startViewTransition ||
+      !window.ViewTransition || !('types' in ViewTransition.prototype)) {
+    update();
+    return;
+  }
+
+  let pending = true;
+  function commit() {
+    if (!pending) return;
+    pending = false;
+    update();
+  }
+  const transition = document.startViewTransition({ update: commit, types: [type] });
+  activeTransition = { transition, commit };
+  function clear() {
+    if (activeTransition?.transition === transition) activeTransition = undefined;
+  }
+  // A skipped animation still runs its update callback.
+  void transition.ready.catch(() => {});
+  void transition.finished.then(clear, (error) => {
+    clear();
+    reportError(error);
+  });
+}
 
 function showPage() {
   const fragment = location.hash.slice(1);
@@ -70,15 +108,50 @@ function showPage() {
     else link.removeAttribute('aria-current');
   }
   for (const [id, client] of clientSlots) client.panel.hidden = !clientPage || id !== selectedClient;
+  requestedHash = location.hash;
 }
 
-window.addEventListener('hashchange', () => {
-  showPage();
-  window.scrollTo(0, 0);
-});
+function readNavSelection() {
+  const element = document.querySelector('.side-nav a[aria-current="page"] > .nav-selection');
+  if (!element) return;
+  const { left, top, width, height } = element.getBoundingClientRect();
+  if (!width || !height) return;
+  return { element, left: left + window.scrollX, top: top + window.scrollY, width, height };
+}
 
-function formatTime(date) {
-  return date ? new Date(date).toLocaleString('zh-CN') : '';
+function glideNavSelection(previous) {
+  const next = previous && readNavSelection();
+  if (next && next.element === previous.element) return;
+  navSelectionAnimation?.cancel();
+  if (!next?.element.animate) return;
+  const offsetX = previous.left - next.left;
+  const offsetY = previous.top - next.top;
+  const scaleX = previous.width / next.width;
+  const scaleY = previous.height / next.height;
+  navSelectionAnimation = next.element.animate([
+    { transform: `translate(${offsetX}px, ${offsetY}px) scale(${scaleX}, ${scaleY})` },
+    { transform: 'none' },
+  ], { duration: 260, easing: 'cubic-bezier(.05, .7, .1, 1)' });
+}
+
+function navigate(focus) {
+  if (location.hash === requestedHash) return;
+  requestedHash = location.hash;
+  transitionView('lab-navigation', () => {
+    const previousSelection = !reducedMotion.matches && !document.hidden ? readNavSelection() : undefined;
+    showPage();
+    window.scrollTo(0, 0);
+    glideNavSelection(previousSelection);
+    focus?.();
+  });
+}
+
+window.addEventListener('resize', () => navSelectionAnimation?.cancel());
+reducedMotion.addEventListener?.('change', () => navSelectionAnimation?.cancel());
+window.addEventListener('hashchange', () => navigate());
+
+function formatTime(date, options) {
+  return date ? new Date(date).toLocaleString('zh-CN', options) : '';
 }
 
 function attachCryptoDetails(details) {
@@ -239,10 +312,7 @@ function createMember(number) {
     testIntegrity.disabled = busySecure || !ready;
     form.elements.text.disabled = !ready;
     form.querySelector('[type="submit"]').disabled = !ready;
-    const status = ready ? '发给 ' + to + ' · AES-256-GCM 已启用'
-      : session ? '正在与 ' + to + ' 协商会话密钥'
-        : to ? '请先与 ' + to + ' 协商会话密钥' : '等待选择在线收件人';
-    if (secureStatus.textContent !== status) secureStatus.textContent = status;
+    showNotice(secureStatus, ready ? 'AES-256-GCM 已启用' : session ? '正在协商会话密钥' : '');
   }
 
   function renderSecureSessions() {
@@ -328,15 +398,16 @@ function createMember(number) {
     }
     const pending = certificate?.status === 'pending';
     const needsReplacement = ['revoked', 'expired'].includes(certificate?.status);
+    const submitted = Boolean(!draft && certificate?.requested_at);
     const issued = Boolean(certificate?.serial && !draft);
     const connected = data.chat.phase === 'online';
     const nextStep = draft ? 'submit' : needsReplacement || !request ? 'generate' : pending ? 'review' : 'connect';
     const steps = {
-      generate: [Boolean(request?.csr), request ? formatTime(draft?.created_at ?? certificate?.csr_created_at) || '已生成' : '待生成'],
-      submit: [Boolean(!draft && certificate?.requested_at), draft ? '待提交' : formatTime(certificate?.requested_at) || '等待 CSR'],
-      review: [issued, draft ? '等待提交' : formatTime(certificate?.reviewed_at) || (pending ? '待审批' : '等待提交')],
-      connect: [connected, connected ? '已验证证书和账号'
-        : { revoked: '证书已停用', expired: '证书已过期，请重新申请' }[certificate?.status] ?? '等待有效证书或连接'],
+      generate: [Boolean(request?.csr), request?.csr ? '已生成' : '待生成'],
+      submit: [submitted, submitted ? '已提交' : '待提交'],
+      review: [issued, issued ? '已签发' : pending && !draft ? '待审批' : '等待提交'],
+      connect: [connected, connected ? '身份已验证'
+        : { revoked: '证书已停用', expired: '证书已过期' }[certificate?.status] ?? '待连接'],
     };
     for (const [step, [done, detail]] of Object.entries(steps)) {
       const item = query('[data-step="' + step + '"]');
@@ -360,7 +431,8 @@ function createMember(number) {
     connect.textContent = data.chat.phase === 'online' ? '已连接'
       : certificate?.status === 'revoked' ? '重连验证' : '持证连接';
 
-    query('.chat > .chat-status').textContent = data.chat.detail || '等待持证连接';
+    const detail = data.chat.detail;
+    showNotice(query('.chat > .chat-status'), connected && detail === '证书验证和账号绑定通过' ? '' : detail);
     const peers = form.elements.to;
     if (peers.dataset.options !== JSON.stringify(data.peers)) {
       const previous = peers.value;
@@ -576,7 +648,8 @@ function updateTimeline() {
       event.recipientFingerprint, event.sessionId, event.stage, eventTitles[event.stage], event.result, event.code]
       .some((value) => value != null && String(value).toLowerCase().includes(term));
   });
-  const filterSummary = '匹配 ' + matching.length + ' 条，共 ' + records.length + ' 条';
+  const filterSummary = term ? '匹配 ' + matching.length + ' 条，共 ' + records.length + ' 条'
+    : records.length + ' 条记录';
   document.querySelector('#evidence-count').textContent = matching.length > 200
     ? filterSummary + '。时间线显示最近 200 条，下载包含全部匹配记录。' : filterSummary;
   evidenceTimeline.replaceChildren(...matching.slice(-200).map((event) => {
@@ -878,8 +951,7 @@ function createLocalClientView(refresh) {
 
       const details = document.createElement('p');
       details.className = 'managed-client-details';
-      details.textContent = [url, client.pid ? '进程 ' + client.pid : '',
-        !url && client.port ? '网页端口 ' + client.port : '', client.error].filter(Boolean).join(' · ');
+      details.textContent = [!url && client.port ? '端口 ' + client.port : '', client.error].filter(Boolean).join(' · ');
       details.hidden = !details.textContent;
       identity.append(details);
       item.append(identity);
@@ -982,7 +1054,7 @@ function createAdmin() {
     pendingFilter.setAttribute('aria-pressed', String(pendingOnly));
     allFilter.querySelector('span').textContent = String(list.childElementCount);
     pendingFilter.querySelector('span').textContent = String(pending);
-    showNotice(empty, visible ? '' : pendingOnly ? '当前没有待审批的证书申请。' : '客户端提交 CSR 后，申请会出现在这里。');
+    showNotice(empty, visible ? '' : pendingOnly ? '暂无待审批申请' : '等待客户端提交申请');
   }
 
   function updateRequestAction(button) {
@@ -1042,14 +1114,17 @@ function createAdmin() {
       const submitted = document.createElement('time');
       submitted.className = 'request-time';
       submitted.dateTime = row.requested_at;
-      submitted.textContent = '提交于 ' + formatTime(row.requested_at);
+      submitted.textContent = formatTime(row.requested_at, {
+        month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+      });
+      submitted.hidden = !submitted.textContent;
       identity.append(title, submitted);
       item.append(identity);
       const details = document.createElement('details');
       details.className = 'review-details';
       details.open = expanded.has(row.id);
       const summary = document.createElement('summary');
-      summary.textContent = '查看申请详情';
+      summary.textContent = '申请详情';
       const facts = document.createElement('dl');
       writeDetails(facts, {
         申请编号: row.id, 申请人: row.username, 'CSR 生成时间': formatTime(row.csr_created_at),
@@ -1106,8 +1181,12 @@ function createAdmin() {
 
   for (const button of [allFilter, pendingFilter]) {
     button.addEventListener('click', () => {
-      pendingOnly = button === pendingFilter;
-      updateRequestVisibility();
+      const waitingOnly = button === pendingFilter;
+      if (pendingOnly === waitingOnly && !activeTransition) return;
+      transitionView('lab-filter', () => {
+        pendingOnly = waitingOnly;
+        updateRequestVisibility();
+      });
     });
   }
 
@@ -1233,8 +1312,7 @@ addClientButton.addEventListener('click', () => {
   const client = addClient(nextClient++);
   saveLayout();
   location.hash = client.link.hash;
-  showPage();
-  client.focus();
+  navigate(client.focus);
 });
 
 document.querySelector('#start-experiment').addEventListener('click', () => {
@@ -1243,8 +1321,7 @@ document.querySelector('#start-experiment').addEventListener('click', () => {
     saveLayout();
   }
   location.hash = 'clients';
-  showPage();
-  clientHeading.focus({ preventScroll: true });
+  navigate(() => clientHeading.focus({ preventScroll: true }));
 });
 
 const refreshAdmin = createAdmin();
