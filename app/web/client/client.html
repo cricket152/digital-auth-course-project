@@ -9,12 +9,15 @@
 </head>
 <body>
   <main class="workspace local-client">
-    <header class="view-header">
+    <header class="view-header client-header">
       <div>
         <h1 id="client-title">独立客户端</h1>
-        <p id="client-process"></p>
+        <details class="process-info" id="client-process-info" hidden>
+          <summary>进程信息</summary>
+          <p id="client-process"></p>
+        </details>
       </div>
-      <nav class="buttons" aria-label="服务端">
+      <nav class="service-links" aria-label="实验台">
         <a id="open-admin" target="_blank" rel="noopener" hidden>证书审批</a>
         <a id="open-verify" target="_blank" rel="noopener" hidden>证书在线查验</a>
         <a id="open-evidence" target="_blank" rel="noopener" hidden>认证记录</a>
@@ -28,12 +31,16 @@
             <h2 id="certificate-heading">客户端证书</h2>
             <span id="client-certificate-status" class="badge">正在读取</span>
           </div>
-          <p id="certificate-help" class="chat-status"></p>
+          <p id="certificate-help" class="chat-status" role="status"></p>
           <details id="client-certificate-details" hidden>
             <summary>证书信息</summary>
             <dl id="client-certificate-fields"></dl>
           </details>
-          <button id="client-request" type="button" disabled>生成 CSR 并申请</button>
+          <div class="buttons">
+            <button id="client-request" type="button" disabled>生成 CSR 并申请</button>
+            <a id="certificate-review" class="review-link" target="_blank" rel="noopener" hidden>前往证书审批</a>
+          </div>
+          <p id="certificate-feedback" class="notice" role="status" hidden></p>
           <details id="local-revoked-history" hidden>
             <summary>已停用证书</summary>
             <label for="local-revoked-select">旧证书序列号</label>
@@ -52,33 +59,33 @@
             <button id="client-connect" type="button" disabled>持证连接</button>
             <button id="client-disconnect" class="secondary" type="button" disabled>断开连接</button>
           </div>
+          <p id="connection-feedback" class="notice" role="status" hidden></p>
         </section>
       </div>
-      <section class="card local-client-section" aria-labelledby="private-chat-heading">
+      <section class="card local-client-section conversation" aria-labelledby="private-chat-heading">
         <div class="section-header">
           <h2 id="private-chat-heading">加密聊天</h2>
           <span id="session-status" class="badge">未协商</span>
         </div>
-        <div class="local-peer-form">
-          <label for="chat-peer">在线收件人<select id="chat-peer" disabled><option value="">等待对方上线</option></select></label>
+        <div class="local-peer-form conversation-peer">
+          <label for="chat-peer">在线收件人<select id="chat-peer" disabled><option value="">等待持证连接</option></select></label>
           <button id="client-negotiate" class="secondary" type="button" disabled>协商会话密钥</button>
         </div>
-        <details id="local-session-details" hidden>
-          <summary>密钥协商记录</summary>
-          <dl id="local-session-fields"></dl>
-        </details>
-        <div class="buttons">
-          <button id="client-integrity-test" class="secondary" type="button" disabled>发送篡改测试包</button>
-          <p id="local-integrity-result" class="chat-status" role="status" hidden></p>
-        </div>
+        <p id="peer-feedback" class="chat-status" role="status" hidden></p>
         <ul id="local-messages" class="messages" aria-label="消息记录" role="log"></ul>
-        <form id="local-send-form" class="local-peer-form">
+        <form id="local-send-form" class="local-peer-form conversation-compose">
           <label for="local-message">消息<input id="local-message" name="message" maxlength="1000" autocomplete="off" required disabled></label>
           <button id="client-send" type="submit" disabled>加密发送</button>
         </form>
+        <p id="chat-feedback" class="notice" role="status" hidden></p>
+        <p id="local-integrity-result" class="chat-status" role="status" hidden></p>
+        <details id="local-session-details" class="conversation-details" hidden>
+          <summary>密钥协商与完整性检查</summary>
+          <dl id="local-session-fields"></dl>
+          <button id="client-integrity-test" class="secondary" type="button" disabled>发送篡改测试包</button>
+        </details>
       </section>
     </div>
-    <p id="client-feedback" class="notice" role="status" hidden></p>
   </main>
 </body>
 </html>
