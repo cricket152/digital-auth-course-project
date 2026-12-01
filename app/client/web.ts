@@ -4,9 +4,10 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const assets = new Map([
-  ['/', { file: '../web/client/client.html', type: 'text/html' }],
-  ['/app.css', { file: '../web/app.css', type: 'text/css' }],
-  ['/client.js', { file: '../web/client/client.js', type: 'text/javascript' }],
+  ['/', { file: '../web/client/client.html', type: 'text/html; charset=utf-8' }],
+  ['/app.css', { file: '../web/app.css', type: 'text/css; charset=utf-8' }],
+  ['/client.js', { file: '../web/client/client.js', type: 'text/javascript; charset=utf-8' }],
+  ['/material-symbols-rounded.woff2', { file: '../web/material-symbols-rounded.woff2', type: 'font/woff2' }],
 ]);
 const commands = ['request', 'connect', 'disconnect', 'negotiate', 'send', 'test-integrity', 'probe-revoked'] as const;
 export type ClientAction = (typeof commands)[number];
@@ -43,7 +44,7 @@ export async function openClientWeb(
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('Content-Security-Policy',
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+      "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     if (request.headers.host !== origin.host) {
       json(response, 403, { error: '请使用客户端终端显示的本机地址。' });
       return;
@@ -73,7 +74,7 @@ export async function openClientWeb(
     }
     const asset = assets.get(route);
     if (request.method === 'GET' && asset) {
-      response.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' })
+      response.writeHead(200, { 'Content-Type': asset.type })
         .end(readFileSync(new URL(asset.file, import.meta.url)));
       return;
     }

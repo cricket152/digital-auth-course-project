@@ -377,6 +377,7 @@ const assets = new Map<string, { file: string; type: string }>([
   ['/', { file: '../web/lab/index.html', type: 'text/html; charset=utf-8' }],
   ['/app.css', { file: '../web/app.css', type: 'text/css; charset=utf-8' }],
   ['/app.js', { file: '../web/lab/app.js', type: 'text/javascript; charset=utf-8' }],
+  ['/material-symbols-rounded.woff2', { file: '../web/material-symbols-rounded.woff2', type: 'font/woff2' }],
 ]);
 
 function serveWeb(request: IncomingMessage, response: ServerResponse): void {
@@ -384,7 +385,7 @@ function serveWeb(request: IncomingMessage, response: ServerResponse): void {
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('Content-Security-Policy',
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   const tls = request.socket as TLSSocket;
   const requestOrigin = tls.encrypted ? secureOrigin : origin;
   if (!requestOrigin || request.headers.host !== requestOrigin.host) {
@@ -412,15 +413,15 @@ function serveWeb(request: IncomingMessage, response: ServerResponse): void {
     reply(response, 404, { error: '页面不存在。' });
     return;
   }
-  let content = readFileSync(new URL(asset.file, import.meta.url), 'utf8');
-  if (standalone && route === '/') {
-    content = content.replace('<body>', '<body data-standalone>')
+  const content = readFileSync(new URL(asset.file, import.meta.url));
+  const body = standalone && route === '/'
+    ? content.toString('utf8').replace('<body>', '<body data-standalone>')
       .replace(/http:\/\/127\.0\.0\.1:(18450|18451)\//g, (url, port: string) => {
         const configured = port === '18450' ? alicePort : bobPort;
         return configured ? 'http://127.0.0.1:' + configured + '/' : url;
-      });
-  }
-  response.writeHead(200, { 'Content-Type': asset.type }).end(content);
+      })
+    : content;
+  response.writeHead(200, { 'Content-Type': asset.type }).end(body);
 }
 
 const secureWeb = createHttpsServer({ ...pki.server, requestCert: false, minVersion: 'TLSv1.2' }, serveWeb);
