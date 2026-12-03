@@ -247,14 +247,15 @@ async function run() {
       return result;
     }
     if (typeof peer === 'string' && peer.startsWith('group:')) {
-      const group = remoteState.groups?.find((item) => item.id === peer.slice('group:'.length));
+      const { groups = [] } = await state();
+      const group = groups.find((item) => item.id === peer.slice('group:'.length));
       if (!group) throw new Error('找不到这个群，请刷新页面重试。');
       const corrupt = command === 'test-integrity';
       const groupText = corrupt ? '群聊完整性对照测试' : typeof text === 'string' ? text.trim() : '';
       if (!groupText || groupText.length > 800) throw new Error('群消息长度为 1–800 字。');
-      if (!chat) throw new Error('请先持证连接。');
+      if (!chat || chat.state(username).phase !== 'online') throw new Error('请先持证连接。');
       const { sent, skipped } = chat.sendGroup(username, group, groupText, corrupt);
-      if (!sent) throw new Error(skipped.length ? '群内还没有成员完成密钥协商。' : '请先持证连接。');
+      if (!sent) throw new Error('请先与群内至少一位成员协商会话密钥。');
       return { sent, skipped };
     }
     if (!isChatUsername(peer) || peer === username) throw new Error('请输入另一端的账号。');

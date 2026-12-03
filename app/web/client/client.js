@@ -82,9 +82,10 @@ function fields(list, entries) {
 
 function renderMessages(username, history, peer, emptyText) {
   const groupId = peer.startsWith('group:') ? peer.slice('group:'.length) : '';
+  // 群消息只出现在群会话里：接收端的 to 是本人账号，不排除会串到一对一会话。
   const visible = !peer ? history
     : groupId ? history.filter((message) => message.group?.id === groupId)
-      : history.filter((message) => message.from === peer || message.to === peer);
+      : history.filter((message) => !message.group && (message.from === peer || message.to === peer));
   const key = JSON.stringify([peer, visible.length ? visible : emptyText]);
   if (key === lastMessages) return;
   const sameConversation = lastMessages !== '' && lastMessagePeer === peer;
@@ -160,12 +161,15 @@ function renderGroups(username, online, peers, activeGroup, sessions) {
   const key = JSON.stringify([online, peers, activeGroup, sessions]);
   if (key !== lastGroupPicker) {
     lastGroupPicker = key;
+    // 会话状态变化会触发重建，必须保住用户已勾选的成员，否则勾选会被清空。
+    const checked = new Set([...groupPicker.querySelectorAll('input[type="checkbox"]:checked')].map((input) => input.value));
     if (peers.length) {
       groupPicker.replaceChildren(...peers.map((user) => {
         const label = document.createElement('label');
         const input = document.createElement('input');
         input.type = 'checkbox';
         input.value = user;
+        input.checked = checked.has(user);
         const text = document.createElement('span');
         text.textContent = displayName(user) + (sessions[user]?.phase === 'ready' ? '（已协商）' : '');
         label.append(input, text);
@@ -462,6 +466,10 @@ groupMemberList.addEventListener('click', async (event) => {
 groupLeave.addEventListener('click', async () => {
   const groupId = groupMemberList.dataset.groupId;
   if (!groupId) return;
+  const group = (current?.groups ?? []).find((item) => item.id === groupId);
+  // 群主退出等于解散，不可恢复，先确认一次。
+  if (group && group.owner === current.username &&
+      !window.confirm('解散后群成员名单和这个群的会话记录将不再可见，确定解散「' + group.name + '」？')) return;
   if (!(await perform('group-leave', { id: groupId }))) return;
   peerSelect.value = '';
   lastPeers = '';
