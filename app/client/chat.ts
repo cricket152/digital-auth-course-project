@@ -3,7 +3,36 @@ import { isChatUsername } from '../../prototype/server.ts';
 import { readSecureFrame } from '../protocol/chat-wire.ts';
 import { openSecureSessions } from './secure-session.ts';
 
-type Message = { from: string; to: string; text: string; time: string; sequence: number; ciphertextPreview: string };
+type Message = {
+  from: string; to: string; text: string; time: string; sequence: number; ciphertextPreview: string;
+  group?: { id: string; name: string };
+  recipients?: number;
+};
+type GroupTarget = { id: string; name: string; members: string[] };
+
+// 群聊复用每个对端已有的会话密钥：发送方对每位成员各加密一次，服务端仍只转发密文。
+const groupMarker = '\u0001g';
+const groupIdPattern = /^[a-f0-9]{16}$/;
+
+export function readGroupEnvelope(text: string): { group: string; name: string; text: string } | undefined {
+  if (!text.startsWith(groupMarker)) return;
+  try {
+    const data = JSON.parse(text.slice(groupMarker.length));
+    if (data?.v !== 1) return;
+    const { g, n, t } = data;
+    if (typeof g !== 'string' || !groupIdPattern.test(g)) return;
+    if (typeof n !== 'string' || !n || n.length > 24) return;
+    if (typeof t !== 'string' || !t) return;
+    return { group: g, name: n, text: t };
+  } catch {
+    return;
+  }
+}
+
+/** 群消息信封只带群编号和群名，成员名单以服务端为准，避免明文超过 1000 字上限。 */
+export function writeGroupEnvelope(group: { id: string; name: string }, text: string): string {
+  return groupMarker + JSON.stringify({ v: 1, g: group.id, n: group.name, t: text });
+}
 type ChatState = { phase: 'offline' | 'connecting' | 'online' | 'rejected'; detail: string; messages: Message[] };
 type Client = {
   state: ChatState;
@@ -100,9 +129,13 @@ export function openClients(origin: string, ca: Buffer, privateKey: (id: string)
             if (!frame) return;
             const text = secure.receive(message.from, frame, message.certificate);
             if (frame.kind === 'ciphertext' && text !== undefined) {
+              const envelope = readGroupEnvelope(text);
               rememberMessage(client, {
-                from: message.from, to: username, text, time: new Date().toISOString(),
+                from: message.from, to: username,
+                text: envelope ? envelope.text : text,
+                time: new Date().toISOString(),
                 sequence: frame.sequence, ciphertextPreview: frame.ciphertext.slice(0, 80),
+                ...(envelope ? { group: { id: envelope.group, name: envelope.name } } : {}),
               });
             }
           } else if (message.type === 'sealed_sent') {
@@ -168,6 +201,39 @@ export function openClients(origin: string, ca: Buffer, privateKey: (id: string)
         });
       }
       return true;
+    },
+    sendGroup(username: string, group: GroupTarget, text: string, corruptTag = false) {
+      const client = actor(username);
+      const everyone = group.members.filter((member) => member !== username);
+      if (client.state.phase !== 'online' || client.socket?.readyState !== WebSocket.OPEN ||
+          !client.secure || client.outgoing.size >= 40) {
+        return { sent: 0, skipped: everyone };
+      }
+      const envelope = writeGroupEnvelope(group, text);
+      const skipped: string[] = [];
+      let sent = 0;
+      let preview = '';
+      let sequence = 0;
+      for (const member of everyone) {
+        const frame = client.secure.send(member, envelope, corruptTag);
+        if (!frame) {
+          skipped.push(member);
+          continue;
+        }
+        sent++;
+        if (!preview) {
+          preview = frame.ciphertext.slice(0, 80);
+          sequence = frame.sequence;
+        }
+      }
+      if (sent && !corruptTag) {
+        rememberMessage(client, {
+          from: username, to: 'group:' + group.id, text, time: new Date().toISOString(),
+          sequence, ciphertextPreview: preview, group: { id: group.id, name: group.name }, recipients: sent,
+        });
+      }
+      onChange?.();
+      return { sent, skipped };
     },
   };
 }

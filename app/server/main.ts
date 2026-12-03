@@ -12,8 +12,8 @@ import { openClients } from '../client/chat.ts';
 import { openPki } from './pki.ts';
 import { openEvidenceArchive } from './evidence-archive.ts';
 import { isLocalClientName, isLocalClientPort, openLocalClients } from './local-clients.ts';
-import { certificateStatus, openStore } from './store.ts';
-import type { Account, CertificateRequest } from './store.ts';
+import { certificateStatus, groupMemberLimit, groupNameLimit, openStore } from './store.ts';
+import type { Account, CertificateRequest, Group } from './store.ts';
 import { createComparison, describeTlsSession, listenLocal } from './tls-comparison.ts';
 
 class HttpError extends Error {
@@ -191,6 +191,56 @@ function verifyCertificate(account: Account, body: Record<string, unknown>) {
   };
 }
 
+function groupNameOf(value: unknown): string {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || name.length > groupNameLimit) throw new HttpError(400, '群名称需为 1–' + groupNameLimit + ' 个字符。');
+  if (/[\u0000-\u001f\u007f]/.test(name)) throw new HttpError(400, '群名称含有不可见字符。');
+  return name;
+}
+
+function groupSelection(account: Account, value: unknown, skip: string[]): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new HttpError(400, '成员名单格式无效。');
+  const names: string[] = [];
+  for (const item of value) {
+    const name = typeof item === 'string' ? item.trim().toLowerCase() : '';
+    if (!isChatUsername(name) || name === 'admin') throw new HttpError(400, '成员账号需为 3–24 位字母、数字或下划线。');
+    if (name === account.username || skip.includes(name) || names.includes(name)) continue;
+    if (!store.accountExists(name)) throw new HttpError(404, '账号 ' + name + ' 尚未注册，请先让对方启动一次客户端。');
+    names.push(name);
+  }
+  return names;
+}
+
+function groupAction(account: Account, body: Record<string, unknown>): { group?: Group; result?: string } {
+  if (account.role !== 'member') throw new HttpError(403, '请用普通用户管理群组。');
+  if (body.action === 'create') {
+    const name = groupNameOf(body.name);
+    const members = groupSelection(account, body.members, []);
+    if (!members.length) throw new HttpError(400, '请至少选择一位成员。');
+    if (members.length + 1 > groupMemberLimit) throw new HttpError(400, '一个群最多 ' + groupMemberLimit + ' 人。');
+    return { group: store.createGroup(randomBytes(8).toString('hex'), name, account.username, members) };
+  }
+  const id = typeof body.groupId === 'string' ? body.groupId : '';
+  if (!/^[a-f0-9]{16}$/.test(id)) throw new HttpError(400, '群编号无效。');
+  const current = store.group(id);
+  if (!current) throw new HttpError(404, '找不到这个群。');
+  if (!current.members.includes(account.username)) throw new HttpError(403, '你不在这个群里。');
+  if (body.action === 'members') {
+    if (current.owner !== account.username) throw new HttpError(403, '只有群主可以增减成员。');
+    const add = groupSelection(account, body.add, current.members);
+    const remove = (Array.isArray(body.remove) ? body.remove : [])
+      .map((item) => (typeof item === 'string' ? item.trim().toLowerCase() : ''))
+      .filter((name) => name && name !== current.owner && current.members.includes(name));
+    if (current.members.length + add.length - remove.length > groupMemberLimit) {
+      throw new HttpError(400, '一个群最多 ' + groupMemberLimit + ' 人。');
+    }
+    return { group: store.changeGroupMembers(id, add, remove) };
+  }
+  if (body.action === 'leave') return { result: store.leaveGroup(id, account.username) ?? 'absent' };
+  throw new HttpError(400, '未知的群组操作。');
+}
+
 function memberAction(account: Account, route: string, body: Record<string, unknown>) {
   if (account.role !== 'member') throw new HttpError(403, '请用普通用户执行此操作。');
   const { username } = account;
@@ -275,6 +325,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, rou
             account, certificate: visibleRequest(store.current(account.username)), draft: store.draft(account.username) ?? null,
             chat: clients?.state(account.username) ?? { phase: 'offline', detail: '请使用独立客户端终端。', messages: [], secure: {} },
             revokedHistory: store.revokedHistory(account.username),
+            groups: store.groupsFor(account.username),
             peers: (clients?.online() ?? onlineUsers()).filter((user) => user !== account.username),
             ...(standalone ? { chatOrigin: mutualOrigin, adminOrigin: origin.origin } : {}),
           };
@@ -352,6 +403,10 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, rou
   }
   if (route === '/api/verify-certificate') {
     reply(response, 200, verifyCertificate(account, body));
+    return;
+  }
+  if (route === '/api/groups') {
+    reply(response, 200, groupAction(account, body));
     return;
   }
   if (route === '/api/logout') {

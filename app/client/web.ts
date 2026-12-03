@@ -9,7 +9,10 @@ const assets = new Map([
   ['/client.js', { file: '../web/client/client.js', type: 'text/javascript; charset=utf-8' }],
   ['/material-symbols-rounded.woff2', { file: '../web/material-symbols-rounded.woff2', type: 'font/woff2' }],
 ]);
-const commands = ['request', 'connect', 'disconnect', 'negotiate', 'send', 'test-integrity', 'probe-revoked'] as const;
+const commands = [
+  'request', 'connect', 'disconnect', 'negotiate', 'send', 'test-integrity', 'probe-revoked',
+  'group-create', 'group-members', 'group-leave',
+] as const;
 export type ClientAction = (typeof commands)[number];
 
 function findCommand(route: string) {
