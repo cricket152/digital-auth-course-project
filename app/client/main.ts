@@ -8,7 +8,7 @@ import { isChatUsername } from '../../prototype/server.ts';
 import { openClients } from './chat.ts';
 import { openClientWeb } from './web.ts';
 import type { ClientAction } from './web.ts';
-import type { CertificateRequest, CertificateStatus } from '../server/store.ts';
+import type { CertificateRequest, CertificateStatus, Group } from '../server/store.ts';
 
 type Certificate = Pick<CertificateRequest, 'id' | 'fingerprint' | 'serial' | 'expires_at'> & { status: CertificateStatus };
 type ServerState = {
@@ -16,6 +16,7 @@ type ServerState = {
   chatOrigin?: string;
   adminOrigin?: string;
   peers: string[];
+  groups?: Group[];
   revokedHistory: { id: string; serial: string; revoked_at: string }[];
 };
 type Draft = { id: string; csr: string };
@@ -191,7 +192,8 @@ async function run() {
     return remoteState;
   }
 
-  async function perform(command: ClientAction, { peer, text, id }: Record<string, unknown>) {
+  async function perform(command: ClientAction, body: Record<string, unknown>) {
+    const { peer, text, id, name, members, add, remove } = body;
     if (command === 'request') {
       const { certificate } = await state();
       if (certificate && (certificate.status === 'issued' || certificate.status === 'pending')) {
@@ -232,6 +234,30 @@ async function run() {
       if (!chat) throw new Error('未连接到聊天服务。');
       return { probe: await chat.probe(id, pem) };
     }
+    if (command === 'group-create' || command === 'group-members' || command === 'group-leave') {
+      await state();
+      const groupId = typeof id === 'string' ? id : '';
+      const payload = command === 'group-create'
+        ? { action: 'create', name: typeof name === 'string' ? name : '', members: Array.isArray(members) ? members : [] }
+        : command === 'group-members'
+          ? { action: 'members', groupId, add: Array.isArray(add) ? add : [], remove: Array.isArray(remove) ? remove : [] }
+          : { action: 'leave', groupId };
+      const result = JSON.parse(await api('groups', payload)) as { group?: Group; result?: string };
+      await state();
+      return result;
+    }
+    if (typeof peer === 'string' && peer.startsWith('group:')) {
+      const { groups = [] } = await state();
+      const group = groups.find((item) => item.id === peer.slice('group:'.length));
+      if (!group) throw new Error('找不到这个群，请刷新页面重试。');
+      const corrupt = command === 'test-integrity';
+      const groupText = corrupt ? '群聊完整性对照测试' : typeof text === 'string' ? text.trim() : '';
+      if (!groupText || groupText.length > 800) throw new Error('群消息长度为 1–800 字。');
+      if (!chat || chat.state(username).phase !== 'online') throw new Error('请先持证连接。');
+      const { sent, skipped } = chat.sendGroup(username, group, groupText, corrupt);
+      if (!sent) throw new Error('请先与群内至少一位成员协商会话密钥。');
+      return { sent, skipped };
+    }
     if (!isChatUsername(peer) || peer === username) throw new Error('请输入另一端的账号。');
     if (command === 'negotiate') {
       if (!chat?.negotiate(username, peer)) throw new Error('请先持证连接。');
@@ -261,10 +287,10 @@ async function run() {
     } catch {
       serviceAvailable = false;
     }
-    const { certificate, adminOrigin, peers, revokedHistory } = remoteState;
+    const { certificate, adminOrigin, peers, revokedHistory, groups = [] } = remoteState;
     return {
       username, pid: process.pid, certificate: certificateSummary(certificate), adminOrigin, revokedHistory, serviceAvailable,
-      peers: serviceAvailable ? peers : [], chat: chat?.state(username),
+      peers: serviceAvailable ? peers : [], groups, chat: chat?.state(username),
     };
   }), (command, body) => serial(() => perform(command, body)));
   record('client_ready', { pid: process.pid, directory, webOrigin: web.origin });

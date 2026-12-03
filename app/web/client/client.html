@@ -74,7 +74,7 @@
       <div class="conversation-layout">
         <div class="conversation-sidebar">
           <div class="conversation-peer">
-            <label for="chat-peer">在线收件人<select id="chat-peer" disabled><option value="">未连接</option></select></label>
+            <label for="chat-peer">会话对象<select id="chat-peer" disabled><option value="">未连接</option></select></label>
             <button id="client-negotiate" type="button" disabled hidden>协商会话密钥</button>
           </div>
           <p id="peer-feedback" class="chat-status" role="status" hidden></p>
@@ -82,6 +82,24 @@
             <summary>密钥协商与完整性检查</summary>
             <dl id="local-session-fields"></dl>
             <button id="client-integrity-test" class="secondary" type="button" disabled>发送篡改测试包</button>
+          </details>
+          <details id="group-panel" class="conversation-details">
+            <summary>群聊</summary>
+            <div class="group-form">
+              <label for="group-name">群名称<input id="group-name" maxlength="24" placeholder="例如：安全小组" autocomplete="off"></label>
+              <fieldset id="group-member-picker"><legend>选择成员</legend></fieldset>
+              <div class="buttons">
+                <button id="group-create" class="secondary" type="button" disabled>创建群聊</button>
+              </div>
+            </div>
+            <div id="group-manage" hidden>
+              <p id="group-manage-hint" class="chat-status" role="status"></p>
+              <ul id="group-member-list" class="group-members"></ul>
+              <div class="buttons">
+                <button id="group-leave" class="secondary" type="button">退出群聊</button>
+              </div>
+            </div>
+            <p id="group-feedback" class="chat-status" role="status" hidden></p>
           </details>
         </div>
         <div class="conversation-thread">

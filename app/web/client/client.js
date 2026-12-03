@@ -12,6 +12,14 @@ const peerSelect = byId('chat-peer');
 const messageInput = byId('local-message');
 const messages = byId('local-messages');
 const conversationHeading = byId('private-chat-heading');
+const groupNameInput = byId('group-name');
+const groupPicker = byId('group-member-picker');
+const groupCreate = byId('group-create');
+const groupManage = byId('group-manage');
+const groupHint = byId('group-manage-hint');
+const groupMemberList = byId('group-member-list');
+const groupFeedback = byId('group-feedback');
+const groupLeave = byId('group-leave');
 const unavailable = byId('client-unavailable');
 const certificateReview = byId('certificate-review');
 const drafts = new Map();
@@ -25,6 +33,9 @@ const actionFeedback = {
   negotiate: [byId('chat-feedback'), '正在发起会话密钥协商…'],
   send: [byId('chat-feedback'), '正在发送加密消息…'],
   'test-integrity': [byId('chat-feedback'), '正在发送篡改测试包…'],
+  'group-create': [groupFeedback, '正在创建群聊…'],
+  'group-members': [groupFeedback, '正在更新群成员…'],
+  'group-leave': [groupFeedback, '正在退出群聊…'],
 };
 let current;
 let busy = false;
@@ -33,6 +44,7 @@ let lastPeers = '';
 let lastMessages = '';
 let lastMessagePeer = '';
 let lastRevoked = '';
+let lastGroupPicker = '';
 let integritySent = '';
 let composingFor = '';
 let disconnectedPeer = '';
@@ -69,7 +81,11 @@ function fields(list, entries) {
 }
 
 function renderMessages(username, history, peer, emptyText) {
-  const visible = peer ? history.filter((message) => message.from === peer || message.to === peer) : history;
+  const groupId = peer.startsWith('group:') ? peer.slice('group:'.length) : '';
+  // 群消息只出现在群会话里：接收端的 to 是本人账号，不排除会串到一对一会话。
+  const visible = !peer ? history
+    : groupId ? history.filter((message) => message.group?.id === groupId)
+      : history.filter((message) => !message.group && (message.from === peer || message.to === peer));
   const key = JSON.stringify([peer, visible.length ? visible : emptyText]);
   if (key === lastMessages) return;
   const sameConversation = lastMessages !== '' && lastMessagePeer === peer;
@@ -86,10 +102,13 @@ function renderMessages(username, history, peer, emptyText) {
     item.classList.toggle('own', own);
     item.classList.toggle('message-enter', sameConversation && !rendered.has(message.ciphertextPreview));
     item.dataset.ciphertext = message.ciphertextPreview;
-    if (!peer) {
+    if (!peer || groupId) {
       const participant = document.createElement('span');
       participant.className = 'message-participant';
-      participant.textContent = own ? '发给 ' + displayName(message.to) : displayName(message.from);
+      const count = message.recipients ? '（已加密给 ' + message.recipients + ' 人）' : '';
+      participant.textContent = own
+        ? (message.group ? '发给群 · ' + message.group.name + count : '发给 ' + displayName(message.to))
+        : displayName(message.from);
       item.append(participant);
     }
     const body = document.createElement('span');
@@ -136,6 +155,85 @@ function renderRevoked(history, serviceAvailable) {
   }
   revokedSelect.disabled = busy || !serviceAvailable;
   revokedButton.disabled = busy || !serviceAvailable || !revokedSelect.value;
+}
+
+function renderGroups(username, online, peers, activeGroup, sessions) {
+  const key = JSON.stringify([online, peers, activeGroup, sessions]);
+  if (key !== lastGroupPicker) {
+    lastGroupPicker = key;
+    // 会话状态变化会触发重建，必须保住用户已勾选的成员，否则勾选会被清空。
+    const checked = new Set([...groupPicker.querySelectorAll('input[type="checkbox"]:checked')].map((input) => input.value));
+    if (peers.length) {
+      groupPicker.replaceChildren(...peers.map((user) => {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = user;
+        input.checked = checked.has(user);
+        const text = document.createElement('span');
+        text.textContent = displayName(user) + (sessions[user]?.phase === 'ready' ? '（已协商）' : '');
+        label.append(input, text);
+        return label;
+      }));
+    } else {
+      const empty = document.createElement('p');
+      empty.className = 'chat-status';
+      empty.textContent = online ? '暂无其他在线账号' : '尚未持证连接';
+      groupPicker.replaceChildren(empty);
+    }
+    const isOwner = Boolean(activeGroup) && activeGroup.owner === username;
+    const rows = [];
+    if (activeGroup) {
+      for (const member of activeGroup.members) {
+        const item = document.createElement('li');
+        const name = document.createElement('span');
+        name.textContent = displayName(member) + (member === username ? '（我）' : '');
+        item.append(name);
+        if (member === activeGroup.owner) {
+          const owner = document.createElement('span');
+          owner.className = 'group-owner';
+          owner.textContent = '群主';
+          item.append(owner);
+        } else if (isOwner) {
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'secondary';
+          remove.dataset.groupAction = 'remove';
+          remove.dataset.member = member;
+          remove.textContent = '移出';
+          item.append(remove);
+        } else {
+          item.append(document.createElement('span'));
+        }
+        rows.push(item);
+      }
+      if (isOwner) {
+        for (const user of peers.filter((candidate) => !activeGroup.members.includes(candidate))) {
+          const item = document.createElement('li');
+          const name = document.createElement('span');
+          name.textContent = displayName(user);
+          const add = document.createElement('button');
+          add.type = 'button';
+          add.className = 'secondary';
+          add.dataset.groupAction = 'add';
+          add.dataset.member = user;
+          add.textContent = '邀请';
+          item.append(name, add);
+          rows.push(item);
+        }
+      }
+    }
+    groupMemberList.dataset.groupId = activeGroup?.id ?? '';
+    groupMemberList.replaceChildren(...rows);
+  }
+  groupManage.hidden = !activeGroup;
+  groupHint.textContent = activeGroup
+    ? activeGroup.owner === username ? '你是群主：可以邀请在线账号，或把成员移出群。' : '群主：' + displayName(activeGroup.owner)
+    : '';
+  groupLeave.hidden = !activeGroup;
+  groupLeave.textContent = activeGroup?.owner === username ? '解散群聊' : '退出群聊';
+  groupLeave.disabled = busy || !activeGroup;
+  groupCreate.disabled = busy || !online || !peers.length;
 }
 
 function render() {
@@ -192,40 +290,53 @@ function render() {
   disconnectButton.disabled = busy || disconnectButton.hidden;
 
   const availablePeers = online ? peers : [];
-  const options = JSON.stringify([online, availablePeers]);
+  const groupList = current.groups ?? [];
+  const options = JSON.stringify([online, availablePeers, groupList.map((group) => [group.id, group.name, group.members, group.owner])]);
   if (options !== lastPeers) {
     const previous = peerSelect.value;
-    const choices = availablePeers.map((user) => new Option(displayName(user), user));
-    const prompt = choices.length ? '选择收件人' : online ? '无人在线' : '未连接';
+    const choices = [
+      ...availablePeers.map((user) => new Option(displayName(user), user)),
+      ...groupList.map((group) => new Option('群 · ' + group.name, 'group:' + group.id)),
+    ];
+    const prompt = availablePeers.length || groupList.length ? '选择会话对象' : online ? '无人在线' : '未连接';
     peerSelect.replaceChildren(new Option(prompt, ''), ...choices);
-    if (availablePeers.includes(previous)) peerSelect.value = previous;
-    else if (online && previous) disconnectedPeer = previous;
+    if (availablePeers.includes(previous) || groupList.some((group) => 'group:' + group.id === previous)) {
+      peerSelect.value = previous;
+    } else if (online && previous && !previous.startsWith('group:')) disconnectedPeer = previous;
     lastPeers = options;
   }
   const peer = peerSelect.value;
+  const activeGroup = peer.startsWith('group:') ? groupList.find((group) => 'group:' + group.id === peer) : undefined;
+  const groupPeers = activeGroup ? activeGroup.members.filter((member) => member !== username) : [];
   if (!online || peer) disconnectedPeer = '';
   let peerNotice = '';
   if (disconnectedPeer) {
-    const presence = availablePeers.includes(disconnectedPeer) ? ' 已上线。请重新选择收件人。' : ' 已离线。';
+    const presence = availablePeers.includes(disconnectedPeer) ? ' 已上线。请重新选择会话对象。' : ' 已离线。';
     const saved = drafts.has(disconnectedPeer) ? '草稿已保留。' : '';
     peerNotice = displayName(disconnectedPeer) + presence + saved;
   }
   notice(byId('peer-feedback'), peerNotice);
-  const heading = peer ? '与 ' + displayName(peer) + ' 聊天' : '加密聊天';
+  const heading = activeGroup ? '群聊 · ' + activeGroup.name : peer ? '与 ' + displayName(peer) + ' 聊天' : '加密聊天';
   if (conversationHeading.textContent !== heading) conversationHeading.textContent = heading;
   const sessions = chat?.secure ?? {};
-  const session = Object.hasOwn(sessions, peer) ? sessions[peer] : undefined;
-  const ready = online && session?.phase === 'ready';
-  badge(byId('session-status'), ready ? 'AES-256-GCM 已启用' : session ? '正在协商' : '未协商',
-    ready ? 'issued' : session ? 'pending' : '');
-  byId('local-session-details').hidden = !session;
+  const session = activeGroup ? undefined : Object.hasOwn(sessions, peer) ? sessions[peer] : undefined;
+  const readyMembers = groupPeers.filter((member) => sessions[member]?.phase === 'ready');
+  const waitingMembers = groupPeers.filter((member) => sessions[member]?.phase !== 'ready');
+  const ready = online && (activeGroup ? readyMembers.length > 0 : session?.phase === 'ready');
+  badge(byId('session-status'),
+    activeGroup
+      ? readyMembers.length ? readyMembers.length + '/' + groupPeers.length + ' 人已协商' : '未协商'
+      : ready ? 'AES-256-GCM 已启用' : session ? '正在协商' : '未协商',
+    ready ? 'issued' : activeGroup || session ? 'pending' : '');
+  byId('local-session-details').hidden = Boolean(activeGroup) || !session;
   fields(byId('local-session-fields'), [
     ['会话编号', session?.id], ['协商摘要 SHA-256', session?.transcript], ['对端证书指纹', session?.peerFingerprint],
     ['身份认证', online ? '证书与账号匹配' : ''],
     ['成功解密', session?.received], ['完整性拒绝', session?.rejected],
   ]);
-  peerSelect.disabled = busy || !availablePeers.length;
-  negotiateButton.hidden = !online || !peer || Boolean(session);
+  peerSelect.disabled = busy || (!availablePeers.length && !groupList.length);
+  negotiateButton.textContent = activeGroup ? '逐个协商成员' : '协商会话密钥';
+  negotiateButton.hidden = !online || !peer || (!activeGroup && Boolean(session)) || (Boolean(activeGroup) && !waitingMembers.length);
   negotiateButton.disabled = busy || negotiateButton.hidden;
   if (composingFor !== peer) {
     composingFor = peer;
@@ -233,18 +344,22 @@ function render() {
     byId('local-session-details').open = false;
   }
   messageInput.disabled = !ready;
-  messageInput.placeholder = ready ? '输入消息' : '';
+  messageInput.maxLength = activeGroup ? 800 : 1000;
+  messageInput.placeholder = ready ? (activeGroup ? '发到群聊，按成员逐个加密' : '输入消息') : '';
   sendButton.disabled = busy || !ready;
-  integrityButton.disabled = busy || !ready;
+  integrityButton.disabled = busy || !ready || Boolean(activeGroup);
+  integrityButton.hidden = Boolean(activeGroup);
   const integrityMessage = session?.rejected
     ? '完整性校验已拒收 ' + session.rejected + ' 条消息。'
     : integritySent === session?.id ? '篡改测试包已发送，请在对端查看拒收结果。' : '';
   notice(byId('local-integrity-result'), integrityMessage);
   const emptyText = !online ? '持证连接后开始聊天'
-    : !availablePeers.length ? '等待对方上线'
-    : !peer ? '先选择收件人'
-    : ready ? '发送第一条消息' : '先协商会话密钥';
+    : !availablePeers.length && !groupList.length ? '等待对方上线'
+    : !peer ? '先选择会话对象'
+    : activeGroup && !groupPeers.length ? '这个群还没有其他成员'
+    : ready ? '发送第一条消息' : activeGroup ? '先与成员协商会话密钥' : '先协商会话密钥';
   renderMessages(username, chat?.messages ?? [], peer, emptyText);
+  renderGroups(username, online, availablePeers, activeGroup, sessions);
 }
 
 async function api(route, body) {
@@ -304,7 +419,62 @@ async function perform(command, body = {}) {
 requestButton.addEventListener('click', () => { void perform('request'); });
 connectButton.addEventListener('click', () => { void perform('connect'); });
 disconnectButton.addEventListener('click', () => { void perform('disconnect'); });
-negotiateButton.addEventListener('click', () => { void perform('negotiate', { peer: peerSelect.value }); });
+negotiateButton.addEventListener('click', async () => {
+  const peer = peerSelect.value;
+  if (!peer.startsWith('group:')) {
+    void perform('negotiate', { peer });
+    return;
+  }
+  const group = (current?.groups ?? []).find((item) => 'group:' + item.id === peer);
+  if (!group) return;
+  const sessions = current?.chat?.secure ?? {};
+  for (const member of group.members) {
+    if (member === current.username || sessions[member]) continue;
+    if (!(await perform('negotiate', { peer: member }))) return;
+  }
+});
+groupCreate.addEventListener('click', async () => {
+  const name = groupNameInput.value.trim();
+  const members = [...groupPicker.querySelectorAll('input[type="checkbox"]:checked')].map((input) => input.value);
+  notice(groupFeedback);
+  if (!name) {
+    notice(groupFeedback, '请先填写群名称。');
+    return;
+  }
+  if (!members.length) {
+    notice(groupFeedback, '请至少勾选一位成员。');
+    return;
+  }
+  const data = await perform('group-create', { name, members });
+  if (!data?.group) return;
+  groupNameInput.value = '';
+  for (const input of groupPicker.querySelectorAll('input[type="checkbox"]')) input.checked = false;
+  peerSelect.value = 'group:' + data.group.id;
+  lastPeers = '';
+  render();
+});
+groupMemberList.addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-group-action]');
+  if (!button) return;
+  const groupId = groupMemberList.dataset.groupId;
+  const member = button.dataset.member;
+  if (!groupId || !member) return;
+  await perform('group-members', button.dataset.groupAction === 'add'
+    ? { id: groupId, add: [member] }
+    : { id: groupId, remove: [member] });
+});
+groupLeave.addEventListener('click', async () => {
+  const groupId = groupMemberList.dataset.groupId;
+  if (!groupId) return;
+  const group = (current?.groups ?? []).find((item) => item.id === groupId);
+  // 群主退出等于解散，不可恢复，先确认一次。
+  if (group && group.owner === current.username &&
+      !window.confirm('解散后群成员名单和这个群的会话记录将不再可见，确定解散「' + group.name + '」？')) return;
+  if (!(await perform('group-leave', { id: groupId }))) return;
+  peerSelect.value = '';
+  lastPeers = '';
+  render();
+});
 peerSelect.addEventListener('change', render);
 messageInput.addEventListener('input', () => {
   if (!composingFor) return;

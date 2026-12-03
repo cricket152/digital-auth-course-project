@@ -26,6 +26,17 @@ export type CertificateRequest = {
 type CertificateDates = Pick<CertificateRequest, 'status' | 'expires_at' | 'revoked_at'>;
 export type CertificateStatus = CertificateRequest['status'] | 'expired';
 
+/** 群组是服务端资源：成员名单由服务端维护，所有客户端读到同一份。 */
+export type Group = {
+  id: string;
+  name: string;
+  owner: string;
+  created_at: string;
+  members: string[];
+};
+export const groupNameLimit = 24;
+export const groupMemberLimit = 16;
+
 export function certificateStatus(row: CertificateDates, now = Date.now()): CertificateStatus {
   const end = row.expires_at ? Date.parse(row.expires_at) : NaN;
   if (row.status !== 'pending' && !row.revoked_at && now >= end) return 'expired';
@@ -49,7 +60,16 @@ export function openStore(directory: string) {
     "  pem TEXT, fingerprint TEXT UNIQUE, serial TEXT, expires_at TEXT," +
     "  requested_at TEXT NOT NULL, reviewed_at TEXT, revoked_at TEXT" +
     ");" +
-    "CREATE UNIQUE INDEX IF NOT EXISTS one_open_request ON requests(username) WHERE status <> 'revoked';"
+    "CREATE UNIQUE INDEX IF NOT EXISTS one_open_request ON requests(username) WHERE status <> 'revoked';" +
+    "CREATE TABLE IF NOT EXISTS groups (" +
+    "  id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL REFERENCES accounts(username), created_at TEXT NOT NULL" +
+    ");" +
+    "CREATE TABLE IF NOT EXISTS group_members (" +
+    "  group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE," +
+    "  username TEXT NOT NULL REFERENCES accounts(username), joined_at TEXT NOT NULL," +
+    "  PRIMARY KEY (group_id, username)" +
+    ");" +
+    "CREATE INDEX IF NOT EXISTS members_by_user ON group_members(username);"
   );
 
   db.prepare('ATTACH DATABASE ? AS drafts').run(join(directory, 'certificate-drafts.sqlite'));
@@ -101,6 +121,19 @@ export function openStore(directory: string) {
 
   const findAccount = db.prepare('SELECT * FROM accounts WHERE username = ?');
   const insertAccount = db.prepare('INSERT INTO accounts(username, role, password_hash) VALUES (?, ?, ?)');
+  const insertGroup = db.prepare('INSERT INTO groups(id, name, owner, created_at) VALUES (?, ?, ?, ?)');
+  const insertMember = db.prepare('INSERT INTO group_members(group_id, username, joined_at) VALUES (?, ?, ?)');
+  const deleteMember = db.prepare('DELETE FROM group_members WHERE group_id = ? AND username = ?');
+  const deleteGroup = db.prepare('DELETE FROM groups WHERE id = ?');
+  const groupRow = db.prepare('SELECT id, name, owner, created_at FROM groups WHERE id = ?');
+  const groupOfMember = db.prepare('SELECT 1 FROM group_members WHERE group_id = ? AND username = ?');
+  const groupMembers = db.prepare('SELECT username FROM group_members WHERE group_id = ? ORDER BY joined_at, username');
+
+  function readGroup(id: string): Group | undefined {
+    const row = groupRow.get(id) as Omit<Group, 'members'> | undefined;
+    if (!row) return;
+    return { ...row, members: (groupMembers.all(id) as { username: string }[]).map((member) => member.username) };
+  }
   const adminPasswordPath = join(directory, 'admin-password.txt');
   if (!findAccount.get('admin')) {
     if (!existsSync(adminPasswordPath)) {
@@ -112,6 +145,50 @@ export function openStore(directory: string) {
   return {
     adminPasswordPath,
     close: () => db.close(),
+    accountExists(username: string): boolean {
+      return Boolean(findAccount.get(username));
+    },
+    group(id: string): Group | undefined {
+      return readGroup(id);
+    },
+    groupsFor(username: string): Group[] {
+      const rows = db.prepare(
+        'SELECT groups.id, groups.name, groups.owner, groups.created_at FROM groups ' +
+        'JOIN group_members ON group_members.group_id = groups.id ' +
+        'WHERE group_members.username = ? ORDER BY groups.rowid DESC'
+      ).all(username) as Omit<Group, 'members'>[];
+      return rows.map((row) => ({ ...row, members: (groupMembers.all(row.id) as { username: string }[]).map((m) => m.username) }));
+    },
+    createGroup(id: string, name: string, owner: string, members: string[]): Group {
+      return transaction(() => {
+        const joinedAt = new Date().toISOString();
+        insertGroup.run(id, name, owner, joinedAt);
+        for (const member of new Set([owner, ...members])) insertMember.run(id, member, joinedAt);
+        const created = readGroup(id);
+        if (!created) throw new Error('写入群组失败。');
+        return created;
+      });
+    },
+    changeGroupMembers(id: string, add: string[], remove: string[]): Group | undefined {
+      return transaction(() => {
+        const joinedAt = new Date().toISOString();
+        for (const member of remove) deleteMember.run(id, member);
+        for (const member of add) insertMember.run(id, member, joinedAt);
+        return readGroup(id);
+      });
+    },
+    leaveGroup(id: string, username: string): 'left' | 'deleted' | undefined {
+      return transaction(() => {
+        const row = groupRow.get(id) as { owner: string } | undefined;
+        if (!row || !groupOfMember.get(id, username)) return;
+        if (row.owner === username) {
+          deleteGroup.run(id);
+          return 'deleted';
+        }
+        deleteMember.run(id, username);
+        return 'left';
+      });
+    },
     register(username: string, password: string): Account | undefined {
       if (findAccount.get(username)) return;
       insertAccount.run(username, 'member', passwordHash(password));
