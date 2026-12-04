@@ -139,6 +139,22 @@ export function openSecureSessions(
     });
   }
 
+  function seal(peer: string, text: string, corruptTag = false): Ciphertext | undefined {
+    const session = current(peer);
+    if (session?.phase !== 'ready' || session.sent === 0xffffffff) return;
+    const sequence = ++session.sent;
+    const frame: Ciphertext = {
+      kind: 'ciphertext', id: session.id, sequence,
+      ...encrypt(session.sendKey, sequence, encode('message', session.id, username, peer, sequence), Buffer.from(text)),
+    };
+    if (corruptTag) {
+      const bytes = Buffer.from(frame.tag, 'base64url');
+      bytes.writeUInt8(bytes.readUInt8(0) ^ 1);
+      frame.tag = bytes.toString('base64url');
+    }
+    return frame;
+  }
+
   return {
     view() {
       return Object.fromEntries<SessionView>([...sessions.keys()].flatMap<[string, SessionView]>((peer) => {
@@ -158,7 +174,7 @@ export function openSecureSessions(
       sessions.set(peer, { phase: 'offered', id, offer, privateKey: keys.privateKey, deadline: Date.now() + negotiationTimeout });
       relay(peer, { kind: 'offer', id, key: keys.publicKey, signature: sign('sha256', offer, signingKey(identity)).toString('base64url') });
     },
-    receive(peer: string, frame: SecureFrame, peerPem?: string): string | undefined {
+    receive(peer: string, frame: SecureFrame, peerPem?: string, maxLength = 1000): string | undefined {
       if (frame.kind === 'offer') {
         receiveOffer(peer, frame, peerPem);
         return;
@@ -190,7 +206,7 @@ export function openSecureSessions(
           if (frame.sequence <= session.lastSequence) throw new Error('序号重复');
           const text = decrypt(session.receiveKey, frame.sequence,
             encode('message', frame.id, peer, username, frame.sequence), frame.ciphertext, frame.tag).toString('utf8');
-          if (!text || text.length > 1000) throw new Error('消息长度无效');
+          if (!text || text.length > maxLength) throw new Error('消息长度无效');
           session.lastSequence = frame.sequence;
           session.received++;
           return text;
@@ -200,19 +216,10 @@ export function openSecureSessions(
         }
       }
     },
+    seal,
     send(peer: string, text: string, corruptTag = false): Ciphertext | undefined {
-      const session = current(peer);
-      if (session?.phase !== 'ready' || session.sent === 0xffffffff) return;
-      const sequence = ++session.sent;
-      const frame: Ciphertext = {
-        kind: 'ciphertext', id: session.id, sequence,
-        ...encrypt(session.sendKey, sequence, encode('message', session.id, username, peer, sequence), Buffer.from(text)),
-      };
-      if (corruptTag) {
-        const bytes = Buffer.from(frame.tag, 'base64url');
-        bytes.writeUInt8(bytes.readUInt8(0) ^ 1);
-        frame.tag = bytes.toString('base64url');
-      }
+      const frame = seal(peer, text, corruptTag);
+      if (!frame) return;
       relay(peer, frame);
       return frame;
     },

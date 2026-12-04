@@ -26,6 +26,11 @@ export type CertificateRequest = {
 type CertificateDates = Pick<CertificateRequest, 'status' | 'expires_at' | 'revoked_at'>;
 export type CertificateStatus = CertificateRequest['status'] | 'expired';
 
+export type Contacts = { friends: string[]; incoming: string[]; outgoing: string[] };
+export type ContactRelationship = 'self' | 'friend' | 'incoming' | 'outgoing' | 'none';
+type ContactChange = 'request' | 'accept' | 'decline' | 'cancel';
+type ContactRow = { requester: string; accepted: 0 | 1 };
+
 /** 群组是服务端资源：成员名单由服务端维护，所有客户端读到同一份。 */
 export type Group = {
   id: string;
@@ -69,7 +74,15 @@ export function openStore(directory: string) {
     "  username TEXT NOT NULL REFERENCES accounts(username), joined_at TEXT NOT NULL," +
     "  PRIMARY KEY (group_id, username)" +
     ");" +
-    "CREATE INDEX IF NOT EXISTS members_by_user ON group_members(username);"
+    "CREATE INDEX IF NOT EXISTS members_by_user ON group_members(username);" +
+    "CREATE TABLE IF NOT EXISTS contacts (" +
+    "  first_user TEXT NOT NULL REFERENCES accounts(username)," +
+    "  second_user TEXT NOT NULL REFERENCES accounts(username)," +
+    "  requester TEXT NOT NULL CHECK(requester IN (first_user, second_user))," +
+    "  accepted INTEGER NOT NULL DEFAULT 0 CHECK(accepted IN (0, 1))," +
+    "  PRIMARY KEY (first_user, second_user), CHECK(first_user < second_user)" +
+    ");" +
+    "CREATE INDEX IF NOT EXISTS contacts_by_second_user ON contacts(second_user);"
   );
 
   db.prepare('ATTACH DATABASE ? AS drafts').run(join(directory, 'certificate-drafts.sqlite'));
@@ -121,13 +134,44 @@ export function openStore(directory: string) {
 
   const findAccount = db.prepare('SELECT * FROM accounts WHERE username = ?');
   const insertAccount = db.prepare('INSERT INTO accounts(username, role, password_hash) VALUES (?, ?, ?)');
+  const contactRow = db.prepare('SELECT requester, accepted FROM contacts WHERE first_user = ? AND second_user = ?');
+  const contactRows = db.prepare(
+    'SELECT CASE WHEN first_user = ? THEN second_user ELSE first_user END AS username, requester, accepted ' +
+    'FROM contacts WHERE first_user = ? OR second_user = ? ORDER BY username'
+  );
+  const requestContact = db.prepare(
+    'INSERT INTO contacts(first_user, second_user, requester) VALUES (?, ?, ?) ON CONFLICT DO NOTHING'
+  );
+  const acceptContact = db.prepare(
+    'UPDATE contacts SET accepted = 1 WHERE first_user = ? AND second_user = ? AND requester = ?'
+  );
+  const removeContactRequest = db.prepare(
+    'DELETE FROM contacts WHERE first_user = ? AND second_user = ? AND requester = ? AND accepted = 0'
+  );
   const insertGroup = db.prepare('INSERT INTO groups(id, name, owner, created_at) VALUES (?, ?, ?, ?)');
   const insertMember = db.prepare('INSERT INTO group_members(group_id, username, joined_at) VALUES (?, ?, ?)');
   const deleteMember = db.prepare('DELETE FROM group_members WHERE group_id = ? AND username = ?');
   const deleteGroup = db.prepare('DELETE FROM groups WHERE id = ?');
+  const dismissOwnedGroup = db.prepare('DELETE FROM groups WHERE id = ? AND owner = ?');
+  const changeGroupOwner = db.prepare('UPDATE groups SET owner = ? WHERE id = ?');
   const groupRow = db.prepare('SELECT id, name, owner, created_at FROM groups WHERE id = ?');
   const groupOfMember = db.prepare('SELECT 1 FROM group_members WHERE group_id = ? AND username = ?');
   const groupMembers = db.prepare('SELECT username FROM group_members WHERE group_id = ? ORDER BY joined_at, username');
+
+  function contactPair(username: string, peer: string): [string, string] {
+    return username < peer ? [username, peer] : [peer, username];
+  }
+
+  function readContacts(username: string): Contacts {
+    const contacts: Contacts = { friends: [], incoming: [], outgoing: [] };
+    const rows = contactRows.all(username, username, username) as (ContactRow & { username: string })[];
+    for (const row of rows) {
+      if (row.accepted) contacts.friends.push(row.username);
+      else if (row.requester === username) contacts.outgoing.push(row.username);
+      else contacts.incoming.push(row.username);
+    }
+    return contacts;
+  }
 
   function readGroup(id: string): Group | undefined {
     const row = groupRow.get(id) as Omit<Group, 'members'> | undefined;
@@ -147,6 +191,26 @@ export function openStore(directory: string) {
     close: () => db.close(),
     accountExists(username: string): boolean {
       return Boolean(findAccount.get(username));
+    },
+    contacts: readContacts,
+    contactRelationship(username: string, peer: string): ContactRelationship {
+      if (username === peer) return 'self';
+      const row = contactRow.get(...contactPair(username, peer)) as ContactRow | undefined;
+      if (!row) return 'none';
+      if (row.accepted) return 'friend';
+      return row.requester === username ? 'outgoing' : 'incoming';
+    },
+    changeContact(username: string, peer: string, change: ContactChange): Contacts | undefined {
+      return transaction(() => {
+        const pair = contactPair(username, peer);
+        if (change === 'request') requestContact.run(...pair, username);
+        else if (change === 'accept') {
+          const row = contactRow.get(...pair) as ContactRow | undefined;
+          if (!row || (!row.accepted && row.requester !== peer)) return;
+          if (!row.accepted) acceptContact.run(...pair, peer);
+        } else removeContactRequest.run(...pair, change === 'decline' ? peer : username);
+        return readContacts(username);
+      });
     },
     group(id: string): Group | undefined {
       return readGroup(id);
@@ -169,25 +233,41 @@ export function openStore(directory: string) {
         return created;
       });
     },
-    changeGroupMembers(id: string, add: string[], remove: string[]): Group | undefined {
+    changeGroupMembers(id: string, owner: string, add: string[], remove: string[]):
+      { group: Group } | { error: 'missing' | 'owner' | 'limit' } {
       return transaction(() => {
+        const current = readGroup(id);
+        if (!current) return { error: 'missing' };
+        if (current.owner !== owner) return { error: 'owner' };
+        const removed = new Set(remove.filter((member) => member !== owner && current.members.includes(member)));
+        const added = new Set(add.filter((member) => member !== owner && !current.members.includes(member)));
+        if (current.members.length - removed.size + added.size > groupMemberLimit) return { error: 'limit' };
         const joinedAt = new Date().toISOString();
-        for (const member of remove) deleteMember.run(id, member);
-        for (const member of add) insertMember.run(id, member, joinedAt);
-        return readGroup(id);
+        for (const member of removed) deleteMember.run(id, member);
+        for (const member of added) insertMember.run(id, member, joinedAt);
+        const group = readGroup(id);
+        if (!group) throw new Error('更新群组失败。');
+        return { group };
       });
     },
     leaveGroup(id: string, username: string): 'left' | 'deleted' | undefined {
       return transaction(() => {
         const row = groupRow.get(id) as { owner: string } | undefined;
         if (!row || !groupOfMember.get(id, username)) return;
-        if (row.owner === username) {
-          deleteGroup.run(id);
-          return 'deleted';
-        }
         deleteMember.run(id, username);
+        if (row.owner === username) {
+          const successor = groupMembers.get(id) as { username: string } | undefined;
+          if (!successor) {
+            deleteGroup.run(id);
+            return 'deleted';
+          }
+          changeGroupOwner.run(successor.username, id);
+        }
         return 'left';
       });
+    },
+    dismissGroup(id: string, owner: string): boolean {
+      return dismissOwnedGroup.run(id, owner).changes === 1;
     },
     register(username: string, password: string): Account | undefined {
       if (findAccount.get(username)) return;

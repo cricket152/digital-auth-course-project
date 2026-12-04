@@ -5,32 +5,226 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>独立客户端 · 数字认证实验台</title>
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/chat.css">
   <script src="/client.js" defer></script>
 </head>
-<body>
-  <main class="workspace local-client">
-    <header class="app-bar client-header">
+<body class="chat-client">
+  <main class="messenger-page">
+    <header class="messenger-bar">
       <div class="client-identity">
         <span class="workspace-mark" aria-hidden="true"></span>
-        <div>
-          <h1 id="client-title">独立客户端</h1>
-          <details class="process-info" id="client-process-info" hidden>
-            <summary>进程信息</summary>
-            <p id="client-process"></p>
-          </details>
-        </div>
+        <h1 id="client-title">独立客户端</h1>
       </div>
-      <nav class="service-links" aria-label="实验台">
-        <a id="open-admin" target="_blank" rel="noopener" hidden>证书审批</a>
-        <a id="open-verify" target="_blank" rel="noopener" hidden>证书在线查验</a>
-        <a id="open-evidence" target="_blank" rel="noopener" hidden>认证记录</a>
-      </nav>
+      <div class="messenger-status">
+        <span id="connection-indicator" class="badge" role="status">离线</span>
+        <button id="open-connection" type="button" class="messenger-connection icon-action" aria-label="证书与连接" aria-haspopup="dialog">
+          <span class="symbol" aria-hidden="true">verified_user</span>
+          <span>证书与连接</span>
+        </button>
+      </div>
     </header>
+
     <p id="client-unavailable" class="notice" role="status" hidden></p>
+    <section id="chat-app" class="messenger" data-chat-open="false" aria-label="聊天">
+      <aside class="conversation-rail" aria-labelledby="conversation-heading">
+        <div class="rail-header">
+          <div class="rail-heading">
+            <h2 id="conversation-heading">会话</h2>
+            <div class="rail-actions">
+              <button id="new-friend" class="chat-icon-button" type="button" aria-label="添加好友" title="添加好友" aria-haspopup="dialog">
+                <span class="symbol" aria-hidden="true">person_add</span>
+              </button>
+              <button id="new-group" class="chat-icon-button" type="button" aria-label="发起群聊" title="发起群聊" aria-haspopup="dialog">
+                <span class="symbol" aria-hidden="true">group_add</span>
+              </button>
+            </div>
+          </div>
+          <label class="conversation-search">
+            <span class="symbol" aria-hidden="true">search</span>
+            <input id="conversation-search" type="search" aria-label="搜索会话" placeholder="搜索会话" autocomplete="off">
+          </label>
+        </div>
+        <div class="rail-scroll">
+          <p id="conversation-list-empty" class="rail-empty">暂无会话</p>
+          <ul id="conversation-list" class="conversation-list" aria-label="会话列表"></ul>
+        </div>
+      </aside>
+
+      <section id="conversation-empty" class="conversation-empty" aria-labelledby="conversation-empty-heading">
+        <div class="chat-illustration" aria-hidden="true">
+          <span class="illustration-accent illustration-blue"></span>
+          <span class="illustration-accent illustration-yellow"></span>
+          <span class="illustration-accent illustration-green"></span>
+          <span class="illustration-accent illustration-red"></span>
+          <span class="illustration-bubble illustration-front"><i></i><i></i><i></i></span>
+          <span class="illustration-bubble illustration-back"><i></i><i></i></span>
+        </div>
+        <h2 id="conversation-empty-heading">选择一个会话</h2>
+      </section>
+
+      <section id="conversation-active" class="messenger-thread" aria-labelledby="private-chat-heading" hidden>
+        <header class="thread-header">
+          <div class="thread-identity">
+            <button id="chat-back" class="chat-icon-button chat-back" type="button" aria-label="返回会话" title="返回会话">
+              <span class="symbol" aria-hidden="true">arrow_back</span>
+            </button>
+            <span id="thread-avatar" class="conversation-avatar" data-tone="blue" aria-hidden="true">
+              <span class="symbol">chat_bubble</span>
+            </span>
+            <div class="thread-heading">
+              <h2 id="private-chat-heading">加密聊天</h2>
+              <p id="thread-subtitle" hidden></p>
+            </div>
+          </div>
+          <div class="thread-actions">
+            <span id="session-status" class="badge">未协商</span>
+            <button id="client-negotiate" type="button" disabled hidden>协商会话密钥</button>
+            <button id="chat-pin" class="chat-icon-button" type="button" aria-label="置顶会话" title="置顶会话" aria-pressed="false">
+              <span class="symbol" aria-hidden="true">push_pin</span>
+            </button>
+            <button id="group-settings" class="chat-icon-button" type="button" aria-label="群聊设置" title="群聊设置" aria-haspopup="dialog" hidden>
+              <span class="symbol" aria-hidden="true">more_horiz</span>
+            </button>
+          </div>
+        </header>
+        <div class="thread-context">
+          <p id="peer-feedback" class="chat-status" role="status" hidden></p>
+          <details id="local-session-details" class="conversation-details" hidden>
+            <summary>密钥协商与完整性检查</summary>
+            <dl id="local-session-fields"></dl>
+            <button id="client-integrity-test" class="secondary" type="button" disabled>发送篡改测试包</button>
+          </details>
+          <p id="local-integrity-result" class="chat-status" role="status" hidden></p>
+        </div>
+        <ul id="local-messages" class="messages" aria-label="消息记录" role="log"></ul>
+        <div class="compose-area">
+          <form id="local-send-form" class="chat-compose">
+            <div id="chat-file-draft" class="file-draft" hidden>
+              <span class="symbol" aria-hidden="true">description</span>
+              <span id="chat-file-name"></span>
+              <button id="chat-file-remove" class="chat-icon-button" type="button" aria-label="移除附件" title="移除附件">
+                <span class="symbol" aria-hidden="true">close</span>
+              </button>
+            </div>
+            <textarea id="local-message" name="message" aria-label="消息" rows="2" maxlength="1000" placeholder="输入消息" disabled></textarea>
+            <div class="compose-bar">
+              <div class="compose-tools">
+                <div class="sticker-anchor">
+                  <button id="chat-stickers" class="chat-icon-button" type="button" aria-label="表情和贴纸" title="表情和贴纸" aria-controls="sticker-panel" aria-expanded="false" disabled>
+                    <span class="symbol" aria-hidden="true">sentiment_satisfied</span>
+                  </button>
+                  <section id="sticker-panel" class="sticker-panel" aria-label="表情和贴纸" hidden>
+                    <h3>表情</h3>
+                    <div class="emoji-grid">
+                      <button type="button" data-emoji="😀" aria-label="开心">😀</button>
+                      <button type="button" data-emoji="😂" aria-label="笑哭">😂</button>
+                      <button type="button" data-emoji="🤔" aria-label="思考">🤔</button>
+                      <button type="button" data-emoji="🙌" aria-label="欢呼">🙌</button>
+                      <button type="button" data-emoji="👍" aria-label="点赞">👍</button>
+                      <button type="button" data-emoji="❤️" aria-label="爱心">❤️</button>
+                      <button type="button" data-emoji="🎉" aria-label="庆祝">🎉</button>
+                      <button type="button" data-emoji="✨" aria-label="闪闪发亮">✨</button>
+                    </div>
+                    <h3>贴纸</h3>
+                    <div class="sticker-grid">
+                      <div class="sticker-card">
+                        <button type="button" data-sticker="wave" aria-label="发送挥手贴纸">
+                          <span class="sticker-face" aria-hidden="true">👋</span><span class="sticker-label">嗨</span>
+                        </button>
+                        <button class="favorite-sticker-button" type="button" data-favorite-sticker="wave" aria-label="收藏挥手贴纸" aria-pressed="false">
+                          <span class="symbol" aria-hidden="true">star</span>
+                        </button>
+                      </div>
+                      <div class="sticker-card">
+                        <button type="button" data-sticker="cheer" aria-label="发送加油贴纸">
+                          <span class="sticker-face" aria-hidden="true">🙌</span><span class="sticker-label">加油</span>
+                        </button>
+                        <button class="favorite-sticker-button" type="button" data-favorite-sticker="cheer" aria-label="收藏加油贴纸" aria-pressed="false">
+                          <span class="symbol" aria-hidden="true">star</span>
+                        </button>
+                      </div>
+                      <div class="sticker-card">
+                        <button type="button" data-sticker="thanks" aria-label="发送谢谢贴纸">
+                          <span class="sticker-face" aria-hidden="true">🙏</span><span class="sticker-label">谢谢</span>
+                        </button>
+                        <button class="favorite-sticker-button" type="button" data-favorite-sticker="thanks" aria-label="收藏谢谢贴纸" aria-pressed="false">
+                          <span class="symbol" aria-hidden="true">star</span>
+                        </button>
+                      </div>
+                      <div class="sticker-card">
+                        <button type="button" data-sticker="laugh" aria-label="发送大笑贴纸">
+                          <span class="sticker-face" aria-hidden="true">😂</span><span class="sticker-label">哈哈</span>
+                        </button>
+                        <button class="favorite-sticker-button" type="button" data-favorite-sticker="laugh" aria-label="收藏大笑贴纸" aria-pressed="false">
+                          <span class="symbol" aria-hidden="true">star</span>
+                        </button>
+                      </div>
+                      <div class="sticker-card">
+                        <button type="button" data-sticker="yay" aria-label="发送庆祝贴纸">
+                          <span class="sticker-face" aria-hidden="true">🎉</span><span class="sticker-label">好耶</span>
+                        </button>
+                        <button class="favorite-sticker-button" type="button" data-favorite-sticker="yay" aria-label="收藏庆祝贴纸" aria-pressed="false">
+                          <span class="symbol" aria-hidden="true">star</span>
+                        </button>
+                      </div>
+                      <div class="sticker-card">
+                        <button type="button" data-sticker="heart" aria-label="发送爱心贴纸">
+                          <span class="sticker-face" aria-hidden="true">💖</span><span class="sticker-label">比心</span>
+                        </button>
+                        <button class="favorite-sticker-button" type="button" data-favorite-sticker="heart" aria-label="收藏爱心贴纸" aria-pressed="false">
+                          <span class="symbol" aria-hidden="true">star</span>
+                        </button>
+                      </div>
+                      <div class="sticker-card">
+                        <button type="button" data-sticker="think" aria-label="发送思考贴纸">
+                          <span class="sticker-face" aria-hidden="true">🤔</span><span class="sticker-label">想想</span>
+                        </button>
+                        <button class="favorite-sticker-button" type="button" data-favorite-sticker="think" aria-label="收藏思考贴纸" aria-pressed="false">
+                          <span class="symbol" aria-hidden="true">star</span>
+                        </button>
+                      </div>
+                      <div class="sticker-card">
+                        <button type="button" data-sticker="goodnight" aria-label="发送晚安贴纸">
+                          <span class="sticker-face" aria-hidden="true">🌙</span><span class="sticker-label">晚安</span>
+                        </button>
+                        <button class="favorite-sticker-button" type="button" data-favorite-sticker="goodnight" aria-label="收藏晚安贴纸" aria-pressed="false">
+                          <span class="symbol" aria-hidden="true">star</span>
+                        </button>
+                      </div>
+                    </div>
+                    <section id="favorite-sticker-section" class="sticker-favorites" aria-labelledby="favorite-sticker-heading" hidden>
+                      <h3 id="favorite-sticker-heading">收藏</h3>
+                      <div id="favorite-stickers" class="sticker-grid"></div>
+                    </section>
+                  </section>
+                </div>
+                <button id="chat-attach" class="chat-icon-button" type="button" aria-label="添加文件" title="添加文件" disabled>
+                  <span class="symbol" aria-hidden="true">attach_file</span>
+                </button>
+                <input id="chat-file" type="file" hidden>
+              </div>
+              <button id="client-send" class="icon-action" type="submit" disabled>
+                <span id="client-send-label">发送</span><span class="symbol" aria-hidden="true">send</span>
+              </button>
+            </div>
+          </form>
+          <p id="chat-feedback" class="notice" role="status" hidden></p>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <dialog id="connection-dialog" class="messenger-dialog connection-dialog" aria-labelledby="connection-dialog-heading">
+    <header class="dialog-heading">
+      <h2 id="connection-dialog-heading">证书与连接</h2>
+      <form method="dialog">
+        <button class="chat-icon-button" aria-label="关闭证书与连接" type="submit"><span class="symbol" aria-hidden="true">close</span></button>
+      </form>
+    </header>
     <div class="client-setup">
       <section class="setup-card" aria-labelledby="certificate-heading">
         <div class="section-header">
-          <h2 id="certificate-heading">客户端证书</h2>
+          <h3 id="certificate-heading">客户端证书</h3>
           <span id="client-certificate-status" class="badge">正在读取</span>
         </div>
         <p id="certificate-help" class="chat-status" role="status" hidden></p>
@@ -53,7 +247,7 @@
       </section>
       <section class="setup-card" aria-labelledby="connection-heading">
         <div class="section-header">
-          <h2 id="connection-heading">双向 TLS</h2>
+          <h3 id="connection-heading">双向 TLS</h3>
           <span id="connection-status" class="badge">离线</span>
         </div>
         <p id="connection-detail" class="chat-status" role="status" hidden></p>
@@ -64,57 +258,74 @@
         <p id="connection-feedback" class="notice" role="status" hidden></p>
       </section>
     </div>
-    <section class="conversation" aria-labelledby="private-chat-heading">
-      <header class="conversation-header">
-        <div class="section-header">
-          <h2 id="private-chat-heading">加密聊天</h2>
-          <span id="session-status" class="badge">未协商</span>
-        </div>
-      </header>
-      <div class="conversation-layout">
-        <div class="conversation-sidebar">
-          <div class="conversation-peer">
-            <label for="chat-peer">会话对象<select id="chat-peer" disabled><option value="">未连接</option></select></label>
-            <button id="client-negotiate" type="button" disabled hidden>协商会话密钥</button>
-          </div>
-          <p id="peer-feedback" class="chat-status" role="status" hidden></p>
-          <details id="local-session-details" class="conversation-details" hidden>
-            <summary>密钥协商与完整性检查</summary>
-            <dl id="local-session-fields"></dl>
-            <button id="client-integrity-test" class="secondary" type="button" disabled>发送篡改测试包</button>
-          </details>
-          <details id="group-panel" class="conversation-details">
-            <summary>群聊</summary>
-            <div class="group-form">
-              <label for="group-name">群名称<input id="group-name" maxlength="24" placeholder="例如：安全小组" autocomplete="off"></label>
-              <fieldset id="group-member-picker"><legend>选择成员</legend></fieldset>
-              <div class="buttons">
-                <button id="group-create" class="secondary" type="button" disabled>创建群聊</button>
-              </div>
-            </div>
-            <div id="group-manage" hidden>
-              <p id="group-manage-hint" class="chat-status" role="status"></p>
-              <ul id="group-member-list" class="group-members"></ul>
-              <div class="buttons">
-                <button id="group-leave" class="secondary" type="button">退出群聊</button>
-              </div>
-            </div>
-            <p id="group-feedback" class="chat-status" role="status" hidden></p>
-          </details>
-        </div>
-        <div class="conversation-thread">
-          <ul id="local-messages" class="messages" aria-label="消息记录" role="log"></ul>
-          <form id="local-send-form" class="conversation-compose">
-            <input id="local-message" name="message" aria-label="消息" maxlength="1000" autocomplete="off" required disabled>
-            <button id="client-send" class="icon-action" type="submit" disabled>
-              加密发送<span class="symbol" aria-hidden="true">send</span>
-            </button>
-          </form>
-          <p id="chat-feedback" class="notice" role="status" hidden></p>
-          <p id="local-integrity-result" class="chat-status" role="status" hidden></p>
-        </div>
-      </div>
+    <nav class="service-links" aria-label="实验台">
+      <a id="open-admin" target="_blank" rel="noopener" hidden>证书审批</a>
+      <a id="open-verify" target="_blank" rel="noopener" hidden>证书在线查验</a>
+      <a id="open-evidence" target="_blank" rel="noopener" hidden>认证记录</a>
+    </nav>
+    <details class="process-info" id="client-process-info" hidden>
+      <summary>进程信息</summary>
+      <p id="client-process"></p>
+    </details>
+  </dialog>
+
+  <dialog id="friend-dialog" class="messenger-dialog" aria-labelledby="friend-dialog-heading">
+    <header class="dialog-heading">
+      <h2 id="friend-dialog-heading">添加好友</h2>
+      <form method="dialog">
+        <button class="chat-icon-button" aria-label="关闭添加好友" type="submit"><span class="symbol" aria-hidden="true">close</span></button>
+      </form>
+    </header>
+    <form id="friend-search-form" class="friend-search-form">
+      <label for="friend-username">账号
+        <input id="friend-username" name="username" type="search" placeholder="输入完整账号" autocapitalize="off" autocomplete="off" maxlength="24" required autofocus>
+      </label>
+      <button class="icon-action" type="submit"><span class="symbol" aria-hidden="true">search</span>查找</button>
+    </form>
+    <div id="friend-search-result" class="friend-search-result" role="status"></div>
+    <p id="friend-feedback" class="notice" role="status" hidden></p>
+    <section class="dialog-section" aria-labelledby="friend-requests-heading">
+      <h3 id="friend-requests-heading">好友申请</h3>
+      <ul id="friend-requests" class="social-list" aria-label="好友申请"></ul>
     </section>
-  </main>
+  </dialog>
+
+  <dialog id="group-dialog" class="messenger-dialog" aria-labelledby="group-dialog-heading">
+    <header class="dialog-heading">
+      <h2 id="group-dialog-heading">发起群聊</h2>
+      <form method="dialog">
+        <button class="chat-icon-button" aria-label="关闭发起群聊" type="submit"><span class="symbol" aria-hidden="true">close</span></button>
+      </form>
+    </header>
+    <form id="group-form" class="create-group-form">
+      <label for="group-name">群名称（选填）
+        <input id="group-name" name="name" maxlength="24" placeholder="输入群名称" autocomplete="off" autofocus>
+      </label>
+      <section class="dialog-section" aria-labelledby="choose-members-heading">
+        <h3 id="choose-members-heading">选择群成员</h3>
+        <div id="group-member-picker" class="member-picker" role="group" aria-labelledby="choose-members-heading"></div>
+      </section>
+      <p id="group-create-feedback" class="notice" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button id="group-create" type="submit" disabled>创建群聊</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="group-settings-dialog" class="messenger-dialog" aria-labelledby="group-settings-heading">
+    <header class="dialog-heading">
+      <h2 id="group-settings-heading">群聊设置</h2>
+      <form method="dialog">
+        <button class="chat-icon-button" aria-label="关闭群聊设置" type="submit"><span class="symbol" aria-hidden="true">close</span></button>
+      </form>
+    </header>
+    <p id="group-manage-hint" class="chat-status" hidden></p>
+    <ul id="group-member-list" class="social-list" aria-label="群成员"></ul>
+    <p id="group-feedback" class="notice" role="status" hidden></p>
+    <div class="dialog-actions">
+      <button id="group-leave" class="secondary" type="button">退出群聊</button>
+      <button id="group-dismiss" class="secondary destructive-action" type="button" hidden>解散群聊</button>
+    </div>
+  </dialog>
 </body>
 </html>

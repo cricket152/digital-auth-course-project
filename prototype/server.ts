@@ -6,7 +6,9 @@ import type { TLSSocket } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { readRegistry, demoUsers } from './pki.ts';
-import { readSecureFrame } from '../app/protocol/chat-wire.ts';
+import { isChatUsername, readSecureFrame } from '../app/protocol/chat-wire.ts';
+import { deliverySocketLimit, readDelivery } from '../app/protocol/delivery.ts';
+import type { Delivery, DeliveryGroup } from '../app/protocol/delivery.ts';
 
 type IdentityError = 'unregistered_certificate' | 'certificate_revoked' | 'certificate_expired' | 'registry_unavailable';
 export type Identity =
@@ -15,9 +17,7 @@ export type Identity =
 export type IdentityLookup = (fingerprint: string) => Identity;
 type ChatConnection = { client: WebSocket; connection: number; fingerprint?: string; expiresAt: number };
 
-export function isChatUsername(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z0-9][a-z0-9_]{2,23}$/.test(value);
-}
+export { isChatUsername };
 
 export type ChatEvidence =
   | {
@@ -33,7 +33,7 @@ export type ChatEvidence =
   | {
       stage: 'message_relayed'; connection: number; recipientConnection: number;
       from: string; to: string; bytes: number; fingerprint?: string; recipientFingerprint?: string;
-      sessionId?: string; sequence?: number; ciphertextPreview?: string;
+      sessionId?: string; sequence?: number; ciphertextPreview?: string; groupId?: string;
     }
   | {
       stage: 'session_relayed'; connection: number; recipientConnection: number;
@@ -95,9 +95,13 @@ function send(socket: WebSocket, message: object): void {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
-function parseMessage(text: string, mode: 'prototype' | 'sealed') {
+function parseMessage(text: string, mode: 'prototype' | 'sealed', deliveries: boolean) {
   try {
     const message = JSON.parse(text);
+    if (deliveries && message?.type === 'sealed_delivery') {
+      const delivery = readDelivery(message);
+      return delivery && { delivery };
+    }
     if (!isChatUsername(message?.to)) return;
     const to = message.to;
     if (mode === 'sealed') {
@@ -124,6 +128,7 @@ export function createChatServer(
   observe?: (event: ChatEvidence) => void,
   identityLookup?: IdentityLookup,
   mode: 'prototype' | 'sealed' = 'prototype',
+  options: { groupFor?: (id: string) => DeliveryGroup | undefined } = {},
 ) {
   if (!identityLookup) readRegistry(directory);
   const lookup = identityLookup ?? ((fingerprint: string) => prototypeLookup(directory, fingerprint));
@@ -136,6 +141,44 @@ export function createChatServer(
     return false;
   }
 
+  function relayDelivery(user: string, sender: ChatConnection, delivery: Delivery): void {
+    const { packets, id } = delivery;
+    if (packets.some(({ to }) => to === user)) {
+      send(sender.client, { type: 'delivery_result', id, result: 'invalid_message' });
+      return;
+    }
+    const group = delivery.group ? options.groupFor?.(delivery.group) : undefined;
+    if (delivery.group && (!group || !group.members.includes(user) ||
+        group.members.length !== packets.length + 1 ||
+        packets.some(({ to }) => !group.members.includes(to)))) {
+      send(sender.client, { type: 'delivery_result', id, result: 'group_changed' });
+      return;
+    }
+    const recipients = [];
+    for (const packet of packets) {
+      const peer = sockets.get(packet.to);
+      if (!peer || !active(packet.to, peer) || peer.client.bufferedAmount > 2 * 1024 * 1024) {
+        send(sender.client, {
+          type: 'delivery_result', id, result: peer?.client.readyState === WebSocket.OPEN ? 'peer_busy' : 'peer_offline',
+          to: packet.to,
+        });
+        return;
+      }
+      recipients.push({ ...packet, peer });
+    }
+    const label = group && { id: group.id, name: group.name };
+    for (const { to, frame, peer } of recipients) {
+      send(peer.client, { type: 'secure', from: user, frame, delivery: true, group: label });
+      observe?.({
+        stage: 'message_relayed', connection: sender.connection, recipientConnection: peer.connection,
+        from: user, to, fingerprint: sender.fingerprint, recipientFingerprint: peer.fingerprint,
+        bytes: Buffer.byteLength(JSON.stringify(frame), 'utf8'), sessionId: frame.id, sequence: frame.sequence,
+        ciphertextPreview: frame.ciphertext.slice(0, 80), ...(label ? { groupId: label.id } : {}),
+      });
+    }
+    send(sender.client, { type: 'delivery_result', id, result: 'relayed' });
+  }
+
   const connectionIds = new WeakMap<TLSSocket, number>();
   let nextConnection = 0;
 
@@ -146,7 +189,8 @@ export function createChatServer(
     connectionIds.set(socket, id);
     return id;
   }
-  const webSockets = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  const deliveries = mode === 'sealed' && Boolean(options.groupFor);
+  const webSockets = new WebSocketServer({ noServer: true, maxPayload: deliveries ? deliverySocketLimit : 16 * 1024 });
   const server = createServer({
     ca: readFileSync(join(directory, 'ca.crt')),
     key: readFileSync(join(directory, 'server.key')),
@@ -229,8 +273,12 @@ export function createChatServer(
       });
       client.on('message', (data, isBinary) => {
         if (!active(user, entry)) return;
-        const message = isBinary ? undefined : parseMessage(data.toString(), mode);
-        if (!message || message.to === user) {
+        const message = isBinary ? undefined : parseMessage(data.toString(), mode, deliveries);
+        if (message?.delivery) {
+          relayDelivery(user, entry, message.delivery);
+          return;
+        }
+        if (!message?.to || message.to === user) {
           send(client, { type: 'error', code: 'invalid_message' });
           return;
         }

@@ -570,30 +570,6 @@ pre { border: 1px solid var(--border); border-radius: var(--radius-small); backg
 .conversation-compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 9px; }
 .conversation-compose input, .conversation-peer select { border-radius: var(--pill); }
 .conversation-compose input, .conversation-compose button { min-height: 46px; }
-.group-form { display: grid; gap: 8px; margin-block: 6px; }
-.group-form input { border-radius: var(--pill); }
-#group-member-picker {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 8px 10px;
-  border: 1px solid #d6e2f6;
-  border-radius: var(--radius-small);
-}
-#group-member-picker legend { padding-inline: 4px; color: var(--muted); font-size: var(--type-label); }
-#group-member-picker label { display: flex; align-items: center; gap: 7px; }
-.group-members { display: grid; gap: 4px; margin: 4px 0 0; padding: 0; list-style: none; }
-.group-members li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  border-radius: 10px;
-  background: var(--surface);
-}
-.group-members button { min-height: 28px; padding: 2px 10px; font-size: var(--type-label); }
-.group-members .group-owner { color: var(--muted); font-size: var(--type-label); }
 
 .admin-form { grid-template-columns: minmax(130px, 280px) auto; align-items: end; justify-content: start; margin-top: 0; }
 .admin-form p { color: var(--muted); font-size: var(--type-label); }

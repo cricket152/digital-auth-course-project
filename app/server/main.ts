@@ -102,7 +102,9 @@ function observe(event: EvidenceEvent): void {
   console.log(JSON.stringify(entry));
 }
 const { server: mutualServer, disconnectCertificate, onlineUsers } =
-  createChatServer(pki.directory, [host], observe, store.identity, 'sealed');
+  createChatServer(pki.directory, [host], observe, store.identity, 'sealed', {
+    groupFor: standalone ? (id) => store.group(id) : undefined,
+  });
 const mutualOrigin = await listenLocal(mutualServer);
 const clients = standalone ? undefined : openClients(mutualOrigin, pki.ca, pki.clientKey);
 let secureOrigin: URL | undefined;
@@ -198,17 +200,41 @@ function groupNameOf(value: unknown): string {
   return name;
 }
 
-function groupSelection(account: Account, value: unknown, skip: string[]): string[] {
+function contactAction(account: Account, body: Record<string, unknown>) {
+  if (account.role !== 'member') throw new HttpError(403, '请用普通用户管理好友。');
+  const { action } = body;
+  const peer = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+  if (!isChatUsername(peer)) throw new HttpError(400, '账号需为 3–24 位字母、数字或下划线。');
+  const exists = peer !== 'admin' && store.accountExists(peer);
+  if (action === 'search') {
+    return { contact: exists ? { username: peer, relationship: store.contactRelationship(account.username, peer) } : null };
+  }
+  if (action !== 'request' && action !== 'accept' && action !== 'decline' && action !== 'cancel') {
+    throw new HttpError(400, '未知的好友操作。');
+  }
+  if (!exists) throw new HttpError(404, '找不到这个账号。');
+  if (peer === account.username) throw new HttpError(400, '请选择其他账号。');
+  const contacts = store.changeContact(account.username, peer, action);
+  if (!contacts) throw new HttpError(409, '对方没有等待确认的好友申请。');
+  return { contacts };
+}
+
+function groupMemberNames(value: unknown): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new HttpError(400, '成员名单格式无效。');
-  const names: string[] = [];
+  const names = new Set<string>();
   for (const item of value) {
     const name = typeof item === 'string' ? item.trim().toLowerCase() : '';
     if (!isChatUsername(name) || name === 'admin') throw new HttpError(400, '成员账号需为 3–24 位字母、数字或下划线。');
-    if (name === account.username || skip.includes(name) || names.includes(name)) continue;
-    if (!store.accountExists(name)) throw new HttpError(404, '账号 ' + name + ' 尚未注册，请先让对方启动一次客户端。');
-    names.push(name);
+    names.add(name);
   }
+  return [...names];
+}
+
+function groupSelection(username: string, value: unknown, skip: string[] = []): string[] {
+  const names = groupMemberNames(value).filter((name) => name !== username && !skip.includes(name));
+  const friends = new Set(store.contacts(username).friends);
+  for (const name of names) if (!friends.has(name)) throw new HttpError(403, '请先与 ' + name + ' 成为好友。');
   return names;
 }
 
@@ -216,7 +242,7 @@ function groupAction(account: Account, body: Record<string, unknown>): { group?:
   if (account.role !== 'member') throw new HttpError(403, '请用普通用户管理群组。');
   if (body.action === 'create') {
     const name = groupNameOf(body.name);
-    const members = groupSelection(account, body.members, []);
+    const members = groupSelection(account.username, body.members);
     if (!members.length) throw new HttpError(400, '请至少选择一位成员。');
     if (members.length + 1 > groupMemberLimit) throw new HttpError(400, '一个群最多 ' + groupMemberLimit + ' 人。');
     return { group: store.createGroup(randomBytes(8).toString('hex'), name, account.username, members) };
@@ -228,14 +254,17 @@ function groupAction(account: Account, body: Record<string, unknown>): { group?:
   if (!current.members.includes(account.username)) throw new HttpError(403, '你不在这个群里。');
   if (body.action === 'members') {
     if (current.owner !== account.username) throw new HttpError(403, '只有群主可以增减成员。');
-    const add = groupSelection(account, body.add, current.members);
-    const remove = (Array.isArray(body.remove) ? body.remove : [])
-      .map((item) => (typeof item === 'string' ? item.trim().toLowerCase() : ''))
-      .filter((name) => name && name !== current.owner && current.members.includes(name));
-    if (current.members.length + add.length - remove.length > groupMemberLimit) {
-      throw new HttpError(400, '一个群最多 ' + groupMemberLimit + ' 人。');
-    }
-    return { group: store.changeGroupMembers(id, add, remove) };
+    const add = groupSelection(account.username, body.add, current.members);
+    const updated = store.changeGroupMembers(id, account.username, add, groupMemberNames(body.remove));
+    if ('group' in updated) return updated;
+    if (updated.error === 'missing') throw new HttpError(404, '找不到这个群。');
+    if (updated.error === 'owner') throw new HttpError(403, '只有群主可以增减成员。');
+    throw new HttpError(400, '一个群最多 ' + groupMemberLimit + ' 人。');
+  }
+  if (body.action === 'dismiss') {
+    if (current.owner !== account.username) throw new HttpError(403, '只有群主可以解散群聊。');
+    if (!store.dismissGroup(id, account.username)) throw new HttpError(409, '群状态已更新，请刷新后重试。');
+    return { result: 'deleted' };
   }
   if (body.action === 'leave') return { result: store.leaveGroup(id, account.username) ?? 'absent' };
   throw new HttpError(400, '未知的群组操作。');
@@ -327,7 +356,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, rou
             revokedHistory: store.revokedHistory(account.username),
             groups: store.groupsFor(account.username),
             peers: (clients?.online() ?? onlineUsers()).filter((user) => user !== account.username),
-            ...(standalone ? { chatOrigin: mutualOrigin, adminOrigin: origin.origin } : {}),
+            ...(standalone ? { chatOrigin: mutualOrigin, adminOrigin: origin.origin, contacts: store.contacts(account.username) } : {}),
           };
       reply(response, 200, state);
       return;
@@ -403,6 +432,10 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, rou
   }
   if (route === '/api/verify-certificate') {
     reply(response, 200, verifyCertificate(account, body));
+    return;
+  }
+  if (route === '/api/contacts') {
+    reply(response, 200, contactAction(account, body));
     return;
   }
   if (route === '/api/groups') {

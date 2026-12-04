@@ -6,7 +6,11 @@ export type SecureFrame =
 
 const base64url = /^[A-Za-z0-9_-]+$/;
 
-export function readSecureFrame(value: unknown): SecureFrame | undefined {
+export function isChatUsername(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9_]{2,23}$/.test(value);
+}
+
+export function readSecureFrame(value: unknown, maxCiphertext = 5500): SecureFrame | undefined {
   if (!value || typeof value !== 'object') return;
   const { kind, id, key, signature, tag, sequence, ciphertext } = value as Record<string, unknown>;
   if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) return;
@@ -14,7 +18,7 @@ export function readSecureFrame(value: unknown): SecureFrame | undefined {
   if (kind === 'confirm' && validTag) return { kind, id, tag };
   if (kind === 'ciphertext' && validTag &&
       typeof sequence === 'number' && Number.isInteger(sequence) && sequence > 0 && sequence <= 0xffffffff &&
-      typeof ciphertext === 'string' && ciphertext.length <= 5500 && base64url.test(ciphertext)) {
+      typeof ciphertext === 'string' && ciphertext.length <= maxCiphertext && base64url.test(ciphertext)) {
     return { kind, id, sequence, ciphertext, tag };
   }
   if (typeof key !== 'string' || key.length !== 59 || !base64url.test(key) ||

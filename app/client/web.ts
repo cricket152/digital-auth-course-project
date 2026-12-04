@@ -2,16 +2,19 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { deliveryIdPattern, fileSizeLimit } from '../protocol/delivery.ts';
 
 const assets = new Map([
   ['/', { file: '../web/client/client.html', type: 'text/html; charset=utf-8' }],
   ['/app.css', { file: '../web/app.css', type: 'text/css; charset=utf-8' }],
+  ['/chat.css', { file: '../web/client/chat.css', type: 'text/css; charset=utf-8' }],
   ['/client.js', { file: '../web/client/client.js', type: 'text/javascript; charset=utf-8' }],
   ['/material-symbols-rounded.woff2', { file: '../web/material-symbols-rounded.woff2', type: 'font/woff2' }],
 ]);
 const commands = [
   'request', 'connect', 'disconnect', 'negotiate', 'send', 'test-integrity', 'probe-revoked',
-  'group-create', 'group-members', 'group-leave',
+  'group-create', 'group-members', 'group-leave', 'group-dismiss',
+  'friend-search', 'friend-request', 'friend-accept', 'friend-decline', 'friend-cancel', 'send-file', 'send-sticker',
 ] as const;
 export type ClientAction = (typeof commands)[number];
 
@@ -23,12 +26,12 @@ function json(response: ServerResponse, status: number, data: unknown) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(data));
 }
 
-async function readCommand(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function readCommand(request: IncomingMessage, limit: number): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const chunk of request) {
     length += chunk.length;
-    if (length > 8192) throw new Error('请求内容过长。');
+    if (length > limit) throw new Error('请求内容过长。');
     chunks.push(chunk);
   }
   const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -40,6 +43,7 @@ export async function openClientWeb(
   port: number,
   state: () => Promise<unknown>,
   action: (command: ClientAction, body: Record<string, unknown>) => Promise<object | undefined>,
+  file: (id: string) => { name: string; data: Uint8Array } | undefined,
 ) {
   let origin: URL;
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -57,6 +61,23 @@ export async function openClientWeb(
       json(response, 200, await state());
       return;
     }
+    if (route.startsWith('/api/files/') && request.method === 'GET') {
+      const id = route.slice('/api/files/'.length);
+      const attachment = deliveryIdPattern.test(id) ? file(id) : undefined;
+      if (!attachment) {
+        json(response, 404, { error: '本机没有保存这份文件。' });
+        return;
+      }
+      const encoded = encodeURIComponent(attachment.name).replace(/['()*]/g,
+        (character) => '%' + character.charCodeAt(0).toString(16).toUpperCase());
+      response.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': attachment.data.byteLength,
+        'Content-Disposition': "attachment; filename=\"download\"; filename*=UTF-8''" + encoded,
+        'Cross-Origin-Resource-Policy': 'same-origin',
+      }).end(attachment.data);
+      return;
+    }
     const command = findCommand(route);
     if (command && request.method === 'POST') {
       if (request.headers.origin !== origin.origin) {
@@ -68,7 +89,8 @@ export async function openClientWeb(
         return;
       }
       try {
-        const result = await action(command, await readCommand(request));
+        const limit = command === 'send-file' ? 4 * Math.ceil(fileSizeLimit / 3) + 8192 : 8192;
+        const result = await action(command, await readCommand(request, limit));
         json(response, 200, result ?? { ok: true });
       } catch (error) {
         json(response, 400, { error: (error as Error).message });

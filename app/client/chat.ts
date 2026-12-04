@@ -1,47 +1,32 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { isChatUsername } from '../../prototype/server.ts';
-import { readSecureFrame } from '../protocol/chat-wire.ts';
+import { isChatUsername, readSecureFrame } from '../protocol/chat-wire.ts';
+import {
+  deliveryCiphertextLimit, deliveryPlaintextLimit, fileChunkCount, fileChunkSize, fileSizeLimit,
+  groupIdPattern, readMessagePart,
+} from '../protocol/delivery.ts';
+import type { Delivery, DeliveryGroup, GroupLabel, MessagePart, SealedMessage, Sticker } from '../protocol/delivery.ts';
+import type { Message, openHistory } from './history.ts';
 import { openSecureSessions } from './secure-session.ts';
 
-type Message = {
-  from: string; to: string; text: string; time: string; sequence: number; ciphertextPreview: string;
-  group?: { id: string; name: string };
-  recipients?: number;
-};
-type GroupTarget = { id: string; name: string; members: string[] };
-
-// 群聊复用每个对端已有的会话密钥：发送方对每位成员各加密一次，服务端仍只转发密文。
-const groupMarker = '\u0001g';
-const groupIdPattern = /^[a-f0-9]{16}$/;
-
-export function readGroupEnvelope(text: string): { group: string; name: string; text: string } | undefined {
-  if (!text.startsWith(groupMarker)) return;
-  try {
-    const data = JSON.parse(text.slice(groupMarker.length));
-    if (data?.v !== 1) return;
-    const { g, n, t } = data;
-    if (typeof g !== 'string' || !groupIdPattern.test(g)) return;
-    if (typeof n !== 'string' || !n || n.length > 24) return;
-    if (typeof t !== 'string' || !t) return;
-    return { group: g, name: n, text: t };
-  } catch {
-    return;
-  }
-}
-
-/** 群消息信封只带群编号和群名，成员名单以服务端为准，避免明文超过 1000 字上限。 */
-export function writeGroupEnvelope(group: { id: string; name: string }, text: string): string {
-  return groupMarker + JSON.stringify({ v: 1, g: group.id, n: group.name, t: text });
-}
 type ChatState = { phase: 'offline' | 'connecting' | 'online' | 'rejected'; detail: string; messages: Message[] };
+type Receipt = { result: string; to?: string };
+type Content = { kind: 'text'; text: string } | { kind: 'sticker'; sticker: Sticker } |
+  { kind: 'file'; name: string; data: Buffer };
+type Transfer = { name: string; size: number; expires: number; message: Message; chunks: Buffer[] };
 type Client = {
   state: ChatState;
   socket?: WebSocket;
   secure?: ReturnType<typeof openSecureSessions>;
   outgoing: Map<string, Message>;
+  receipts: Map<string, (receipt: Receipt) => void>;
+  transfers: Map<string, Transfer>;
 };
 
-export function openClients(origin: string, ca: Buffer, privateKey: (id: string) => Buffer, onChange?: () => void) {
+export function openClients(
+  origin: string, ca: Buffer, privateKey: (id: string) => Buffer, onChange?: () => void,
+  history?: ReturnType<typeof openHistory>,
+) {
   const chatUrl = origin.replace('https:', 'wss:') + '/chat';
   function dial(key: Buffer, certificate: string) {
     return new WebSocket(chatUrl, { ca, cert: certificate, key, origin, handshakeTimeout: 4000 });
@@ -51,15 +36,66 @@ export function openClients(origin: string, ca: Buffer, privateKey: (id: string)
   function actor(username: string): Client {
     let client = clients.get(username);
     if (!client) {
-      client = { state: { phase: 'offline', detail: '', messages: [] }, outgoing: new Map() };
+      client = {
+        state: { phase: 'offline', detail: '', messages: history?.messages() ?? [] },
+        outgoing: new Map(), receipts: new Map(), transfers: new Map(),
+      };
       clients.set(username, client);
     }
     return client;
   }
 
-  function rememberMessage(client: Client, message: Message) {
+  function rememberMessage(client: Client, message: Message, data?: Buffer) {
+    if (client.state.messages.some(({ id }) => id === message.id)) return;
+    const removed = history?.put(message, data);
     client.state.messages.push(message);
-    if (client.state.messages.length > 40) client.state.messages.shift();
+    if (removed?.length) {
+      const expired = new Set(removed);
+      client.state.messages = client.state.messages.filter(({ id }) => !expired.has(id));
+    } else if (!history && client.state.messages.length > 40) {
+      client.state.messages.shift();
+    }
+  }
+
+  function expireTransfers(client: Client) {
+    const now = Date.now();
+    for (const [id, transfer] of client.transfers) {
+      if (transfer.expires <= now) client.transfers.delete(id);
+    }
+  }
+
+  function receivePart(client: Client, from: string, to: string, frame: SealedMessage, part: MessagePart, group?: GroupLabel) {
+    const id = createHash('sha256').update([from, to, group?.id ?? '', part.id].join('/')).digest('hex').slice(0, 32);
+    const message: Message = {
+      id, from, to, text: '', time: new Date().toISOString(), kind: part.kind, group,
+      sequence: frame.sequence, ciphertextPreview: frame.ciphertext.slice(0, 80),
+    };
+    if (part.kind === 'text') {
+      rememberMessage(client, { ...message, text: part.text });
+      return;
+    }
+    if (part.kind === 'sticker') {
+      rememberMessage(client, { ...message, text: '表情', sticker: part.sticker });
+      return;
+    }
+    expireTransfers(client);
+    const key = from + '/' + id;
+    if (part.index === 0) {
+      const reserved = [...client.transfers.values()].reduce((size, file) => size + file.size, 0);
+      if (client.transfers.size >= 12 || reserved + part.size > 4 * fileSizeLimit) return;
+      const { name, size } = part;
+      client.transfers.set(key, {
+        name, size, expires: Date.now() + 60_000, chunks: [],
+        message: { ...message, text: name, attachment: { id, name, size } },
+      });
+    }
+    const transfer = client.transfers.get(key);
+    if (!transfer || transfer.chunks.length !== part.index || transfer.name !== part.name || transfer.size !== part.size) return;
+    transfer.chunks.push(Buffer.from(part.data, 'base64url'));
+    if (transfer.chunks.length === fileChunkCount(part.size)) {
+      client.transfers.delete(key);
+      rememberMessage(client, transfer.message, Buffer.concat(transfer.chunks, transfer.size));
+    }
   }
 
   function detach(client: Client, phase: ChatState['phase'], detail: string) {
@@ -68,6 +104,8 @@ export function openClients(origin: string, ca: Buffer, privateKey: (id: string)
     client.secure?.close();
     client.secure = undefined;
     client.outgoing.clear();
+    client.transfers.clear();
+    for (const settle of client.receipts.values()) settle({ result: 'closed' });
     client.state.phase = phase;
     client.state.detail = detail;
     socket?.terminate();
@@ -79,11 +117,43 @@ export function openClients(origin: string, ca: Buffer, privateKey: (id: string)
     for (const id of client.outgoing.keys()) {
       if (id.startsWith(peer + '/')) client.outgoing.delete(id);
     }
+    for (const id of client.transfers.keys()) {
+      if (id.startsWith(peer + '/')) client.transfers.delete(id);
+    }
+  }
+
+  function relayPart(client: Client, socket: WebSocket, packets: Delivery['packets'], group?: string) {
+    return new Promise<void>((resolve, reject) => {
+      const id = randomBytes(16).toString('hex');
+      function settle({ result, to }: Receipt) {
+        if (!client.receipts.delete(id)) return;
+        clearTimeout(timer);
+        if (result === 'relayed') {
+          resolve();
+          return;
+        }
+        const peer = isChatUsername(to) ? to : '对方';
+        const failures: Record<string, string> = {
+          group_changed: '群成员有变化，请刷新后重试。',
+          peer_offline: peer + ' 已离线，发送未完成。',
+          peer_busy: peer + ' 的连接正忙，请稍后重试。',
+          closed: '连接已断开，发送未完成。',
+          timeout: '中转确认超时，请先检查连接状态。',
+        };
+        reject(new Error(Object.hasOwn(failures, result) ? failures[result] : '中转未接受这条消息。'));
+      }
+      const timer = setTimeout(() => settle({ result: 'timeout' }), 5000).unref();
+      client.receipts.set(id, settle);
+      socket.send(JSON.stringify({ type: 'sealed_delivery', id, group, packets }), (error) => {
+        if (error) settle({ result: 'closed' });
+      });
+    });
   }
 
   return {
     state(username: string) {
       const client = actor(username);
+      expireTransfers(client);
       return { ...client.state, secure: client.secure?.view() ?? {} };
     },
     online: () => [...clients].filter(([, client]) => client.state.phase === 'online').map(([user]) => user),
@@ -125,19 +195,30 @@ export function openClients(origin: string, ca: Buffer, privateKey: (id: string)
             client.state.phase = 'online';
             client.state.detail = '证书验证和账号绑定通过';
           } else if (message.type === 'secure' && isChatUsername(message.from)) {
-            const frame = readSecureFrame(message.frame);
+            const delivered = message.delivery === true;
+            const frame = readSecureFrame(message.frame, delivered ? deliveryCiphertextLimit : undefined);
             if (!frame) return;
-            const text = secure.receive(message.from, frame, message.certificate);
+            const text = secure.receive(message.from, frame, message.certificate, delivered ? deliveryPlaintextLimit : undefined);
             if (frame.kind === 'ciphertext' && text !== undefined) {
-              const envelope = readGroupEnvelope(text);
+              if (delivered) {
+                const group = message.group as GroupLabel | undefined;
+                if (group !== undefined && (!group || typeof group.id !== 'string' ||
+                    !groupIdPattern.test(group.id) || typeof group.name !== 'string')) return;
+                const part = readMessagePart(text, group?.id);
+                if (part) receivePart(client, message.from, username, frame, part, group);
+                return;
+              }
+              if (text.startsWith('\u0001g')) {
+                client.state.detail = '对方需要更新客户端后再发送群消息。';
+                return;
+              }
               rememberMessage(client, {
-                from: message.from, to: username,
-                text: envelope ? envelope.text : text,
-                time: new Date().toISOString(),
+                id: randomBytes(16).toString('hex'), from: message.from, to: username, text, time: new Date().toISOString(),
                 sequence: frame.sequence, ciphertextPreview: frame.ciphertext.slice(0, 80),
-                ...(envelope ? { group: { id: envelope.group, name: envelope.name } } : {}),
               });
             }
+          } else if (message.type === 'delivery_result' && typeof message.result === 'string') {
+            client.receipts.get(message.id)?.({ result: message.result, to: message.to });
           } else if (message.type === 'sealed_sent') {
             const id = [message.to, message.id, message.sequence].join('/');
             const sent = client.outgoing.get(id);
@@ -196,44 +277,64 @@ export function openClients(origin: string, ca: Buffer, privateKey: (id: string)
       if (!frame) return false;
       if (!corruptTag) {
         client.outgoing.set([to, frame.id, frame.sequence].join('/'), {
-          from: username, to, text, time: new Date().toISOString(), sequence: frame.sequence,
+          id: randomBytes(16).toString('hex'), from: username, to, text, time: new Date().toISOString(), sequence: frame.sequence,
           ciphertextPreview: frame.ciphertext.slice(0, 80),
         });
       }
       return true;
     },
-    sendGroup(username: string, group: GroupTarget, text: string, corruptTag = false) {
+    async sendContent(username: string, target: string | DeliveryGroup, content: Content): Promise<number> {
       const client = actor(username);
-      const everyone = group.members.filter((member) => member !== username);
-      if (client.state.phase !== 'online' || client.socket?.readyState !== WebSocket.OPEN ||
-          !client.secure || client.outgoing.size >= 40) {
-        return { sent: 0, skipped: everyone };
+      const { socket, secure } = client;
+      if (client.state.phase !== 'online' || socket?.readyState !== WebSocket.OPEN || !secure) {
+        throw new Error('请先持证连接。');
       }
-      const envelope = writeGroupEnvelope(group, text);
-      const skipped: string[] = [];
-      let sent = 0;
-      let preview = '';
-      let sequence = 0;
-      for (const member of everyone) {
-        const frame = client.secure.send(member, envelope, corruptTag);
-        if (!frame) {
-          skipped.push(member);
-          continue;
-        }
-        sent++;
-        if (!preview) {
-          preview = frame.ciphertext.slice(0, 80);
-          sequence = frame.sequence;
-        }
+      const group = typeof target === 'string' ? undefined : { id: target.id, name: target.name };
+      const recipients = typeof target === 'string' ? [target] : target.members.filter((member) => member !== username);
+      if (!recipients.length) throw new Error('群内还没有其他成员。');
+      const sessions = secure.view();
+      if (recipients.some((member) => !Object.hasOwn(sessions, member) || sessions[member].phase !== 'ready')) {
+        throw new Error(group ? '请先完成与所有群成员的会话密钥协商。' : '请先与对方协商会话密钥。');
       }
-      if (sent && !corruptTag) {
-        rememberMessage(client, {
-          from: username, to: 'group:' + group.id, text, time: new Date().toISOString(),
-          sequence, ciphertextPreview: preview, group: { id: group.id, name: group.name }, recipients: sent,
+      const id = randomBytes(16).toString('hex');
+      const header = { id, group: group?.id };
+      let first: SealedMessage | undefined;
+      async function send(part: MessagePart) {
+        if (client.socket !== socket || socket?.readyState !== WebSocket.OPEN || !secure) {
+          throw new Error('连接已断开，发送未完成。');
+        }
+        const payload = JSON.stringify(part);
+        const packets = recipients.map((to) => {
+          const frame = secure.seal(to, payload);
+          if (!frame) throw new Error(to + ' 的会话已断开，请重新协商。');
+          return { to, frame };
         });
+        first ??= packets[0].frame;
+        await relayPart(client, socket, packets, group?.id);
       }
+      if (content.kind === 'file') {
+        const { name, data } = content;
+        const size = data.length;
+        for (let index = 0; index < fileChunkCount(size); index++) {
+          const offset = index * fileChunkSize;
+          await send({
+            ...header, kind: 'file', name, size, index, data: data.subarray(offset, offset + fileChunkSize).toString('base64url'),
+          });
+        }
+      } else {
+        await send({ ...header, ...content });
+      }
+      if (!first) throw new Error('中转未确认消息。');
+      rememberMessage(client, {
+        id, from: username, to: typeof target === 'string' ? target : 'group:' + target.id,
+        text: content.kind === 'file' ? content.name : content.kind === 'sticker' ? '表情' : content.text,
+        kind: content.kind, time: new Date().toISOString(), group, recipients: group ? recipients.length : undefined,
+        sequence: first.sequence, ciphertextPreview: first.ciphertext.slice(0, 80),
+        ...(content.kind === 'file' ? { attachment: { id, name: content.name, size: content.data.length } } : {}),
+        ...(content.kind === 'sticker' ? { sticker: content.sticker } : {}),
+      }, content.kind === 'file' ? content.data : undefined);
       onChange?.();
-      return { sent, skipped };
+      return recipients.length;
     },
   };
 }

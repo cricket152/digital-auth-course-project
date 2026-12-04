@@ -4,8 +4,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { isChatUsername } from '../../prototype/server.ts';
+import { isChatUsername } from '../protocol/chat-wire.ts';
+import { attachmentName, fileSizeLimit, isSticker } from '../protocol/delivery.ts';
 import { openClients } from './chat.ts';
+import { openHistory } from './history.ts';
 import { openClientWeb } from './web.ts';
 import type { ClientAction } from './web.ts';
 import type { CertificateRequest, CertificateStatus, Group } from '../server/store.ts';
@@ -17,6 +19,7 @@ type ServerState = {
   adminOrigin?: string;
   peers: string[];
   groups?: Group[];
+  contacts?: { friends: string[]; incoming: string[]; outgoing: string[] };
   revokedHistory: { id: string; serial: string; revoked_at: string }[];
 };
 type Draft = { id: string; csr: string };
@@ -152,6 +155,7 @@ async function run() {
     record('certificate', { certificate: certificateSummary(certificate) });
   }
 
+  const history = openHistory(directory);
   let chat: ReturnType<typeof openClients> | undefined;
   let chatOrigin = '';
   let lastConnection = '';
@@ -185,8 +189,8 @@ async function run() {
     if (remote.chatOrigin !== chatOrigin) {
       chat?.disconnect(username, '聊天服务地址已更新。');
       chatOrigin = remote.chatOrigin;
-      chat = openClients(chatOrigin, ca, (id) => readFileSync(keyPath(id)), reportChat);
-      lastMessage = undefined;
+      chat = openClients(chatOrigin, ca, (id) => readFileSync(keyPath(id)), reportChat, history);
+      lastMessage = chat.state(username).messages.at(-1);
     }
     remoteState = remote;
     return remoteState;
@@ -234,41 +238,64 @@ async function run() {
       if (!chat) throw new Error('未连接到聊天服务。');
       return { probe: await chat.probe(id, pem) };
     }
-    if (command === 'group-create' || command === 'group-members' || command === 'group-leave') {
+    if (command.startsWith('friend-')) {
+      const result = JSON.parse(await api('contacts', { action: command.slice('friend-'.length), username: body.username }));
+      await state();
+      return result;
+    }
+    if (command === 'group-create' || command === 'group-members' ||
+        command === 'group-leave' || command === 'group-dismiss') {
       await state();
       const groupId = typeof id === 'string' ? id : '';
       const payload = command === 'group-create'
         ? { action: 'create', name: typeof name === 'string' ? name : '', members: Array.isArray(members) ? members : [] }
         : command === 'group-members'
           ? { action: 'members', groupId, add: Array.isArray(add) ? add : [], remove: Array.isArray(remove) ? remove : [] }
-          : { action: 'leave', groupId };
+          : { action: command === 'group-dismiss' ? 'dismiss' : 'leave', groupId };
       const result = JSON.parse(await api('groups', payload)) as { group?: Group; result?: string };
       await state();
       return result;
     }
-    if (typeof peer === 'string' && peer.startsWith('group:')) {
-      const { groups = [] } = await state();
-      const group = groups.find((item) => item.id === peer.slice('group:'.length));
-      if (!group) throw new Error('找不到这个群，请刷新页面重试。');
-      const corrupt = command === 'test-integrity';
-      const groupText = corrupt ? '群聊完整性对照测试' : typeof text === 'string' ? text.trim() : '';
-      if (!groupText || groupText.length > 800) throw new Error('群消息长度为 1–800 字。');
-      if (!chat || chat.state(username).phase !== 'online') throw new Error('请先持证连接。');
-      const { sent, skipped } = chat.sendGroup(username, group, groupText, corrupt);
-      if (!sent) throw new Error('请先与群内至少一位成员协商会话密钥。');
-      return { sent, skipped };
-    }
-    if (!isChatUsername(peer) || peer === username) throw new Error('请输入另一端的账号。');
+    const { groups = [], peers } = await state();
+    const isGroup = typeof peer === 'string' && peer.startsWith('group:');
+    const group = isGroup ? groups.find((item) => 'group:' + item.id === peer) : undefined;
+    if (isGroup && !group) throw new Error('群聊已不可用，请刷新会话列表。');
+    const target = group ?? (isChatUsername(peer) && peer !== username ? peer : undefined);
+    if (!target) throw new Error('请选择会话。');
+    const recipients = typeof target === 'string' ? [target] : target.members.filter((member) => member !== username);
+    if (!chat || chat.state(username).phase !== 'online') throw new Error('请先持证连接。');
+    if (!recipients.length) throw new Error('群内还没有其他成员。');
+    const online = new Set(peers);
     if (command === 'negotiate') {
-      if (!chat?.negotiate(username, peer)) throw new Error('请先持证连接。');
+      const available = recipients.filter((member) => online.has(member));
+      if (!available.length) throw new Error('等待会话成员持证上线。');
+      for (const member of available) chat.negotiate(username, member);
+      return { started: available.length };
+    }
+    if (command === 'test-integrity') {
+      if (typeof target !== 'string' || !chat.send(username, target, '完整性对照测试', true)) {
+        throw new Error('请先完成私聊会话密钥协商。');
+      }
       return;
     }
-    const integrityTest = command === 'test-integrity';
-    const message = integrityTest ? '完整性对照测试' : typeof text === 'string' ? text.trim() : '';
-    if (!message || message.length > 1000) throw new Error('请输入 1–1000 字的消息。');
-    if (!chat?.send(username, peer, message, integrityTest)) {
-      throw new Error('请先持证连接并与对方协商会话密钥。');
+    const offline = recipients.filter((member) => !online.has(member));
+    if (offline.length) throw new Error('等待 ' + offline.join('、') + ' 持证上线后再发送。');
+    if (command === 'send-file') {
+      const { data } = body;
+      if (typeof name !== 'string' || typeof data !== 'string' || data.length > 4 * Math.ceil(fileSizeLimit / 3)) {
+        throw new Error('请选择不超过 5 MiB 的文件。');
+      }
+      const bytes = Buffer.from(data, 'base64');
+      if (bytes.length > fileSizeLimit || bytes.toString('base64') !== data) throw new Error('文件内容无效或超过 5 MiB。');
+      return { sent: await chat.sendContent(username, target, { kind: 'file', name: attachmentName(name), data: bytes }) };
     }
+    if (command === 'send-sticker') {
+      if (!isSticker(body.sticker)) throw new Error('找不到这张贴纸。');
+      return { sent: await chat.sendContent(username, target, { kind: 'sticker', sticker: body.sticker }) };
+    }
+    const message = typeof text === 'string' ? text.trim() : '';
+    if (!message || message.length > 1000) throw new Error('请输入 1–1000 字的消息。');
+    return { sent: await chat.sendContent(username, target, { kind: 'text', text: message }) };
   }
 
   let pending = Promise.resolve();
@@ -287,12 +314,14 @@ async function run() {
     } catch {
       serviceAvailable = false;
     }
-    const { certificate, adminOrigin, peers, revokedHistory, groups = [] } = remoteState;
+    const { certificate, adminOrigin, peers, revokedHistory, groups = [],
+      contacts = { friends: [], incoming: [], outgoing: [] },
+    } = remoteState;
     return {
       username, pid: process.pid, certificate: certificateSummary(certificate), adminOrigin, revokedHistory, serviceAvailable,
-      peers: serviceAvailable ? peers : [], groups, chat: chat?.state(username),
+      peers: serviceAvailable ? peers : [], groups, contacts, chat: chat?.state(username),
     };
-  }), (command, body) => serial(() => perform(command, body)));
+  }), (command, body) => serial(() => perform(command, body)), history.file);
   record('client_ready', { pid: process.pid, directory, webOrigin: web.origin });
   console.log('客户端网页：' + web.origin + '/');
   process.send?.({ event: 'client_ready', webOrigin: web.origin });
@@ -328,6 +357,7 @@ async function run() {
   process.stdin.pause();
   web.close();
   await serial(async () => { chat?.disconnect(username, '客户端已退出。'); });
+  history.close();
 }
 
 try {
