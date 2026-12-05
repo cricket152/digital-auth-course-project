@@ -158,6 +158,11 @@ async function run() {
   const history = openHistory(directory);
   let chat: ReturnType<typeof openClients> | undefined;
   let chatOrigin = '';
+  let automaticConnectTimer: NodeJS.Timeout | undefined;
+  let automaticConnectSuppressed = false;
+  let automaticConnectRunning = false;
+  let automaticConnectBackoff = 1000;
+  let lastAutomaticConnectError = '';
   let lastConnection = '';
   let lastSessions = '{}';
   let lastMessage: ReturnType<ReturnType<typeof openClients>['state']>['messages'][number] | undefined;
@@ -196,7 +201,7 @@ async function run() {
     return remoteState;
   }
 
-  async function perform(command: ClientAction, body: Record<string, unknown>) {
+  async function perform(command: ClientAction, body: Record<string, unknown>, automatic = false) {
     const { peer, text, id, name, members, add, remove } = body;
     if (command === 'request') {
       const { certificate } = await state();
@@ -210,6 +215,11 @@ async function run() {
       return;
     }
     if (command === 'connect') {
+      if (!automatic) {
+        automaticConnectSuppressed = false;
+        automaticConnectBackoff = 1000;
+        lastAutomaticConnectError = '';
+      }
       const { certificate } = await state();
       if (!certificate || certificate.status === 'pending') throw new Error('请先申请证书并等待管理员签发。');
       if (certificate.status === 'expired') throw new Error('证书已过期，请申请新证书。');
@@ -224,9 +234,11 @@ async function run() {
       }
       writeFileSync(join(directory, certificate.id + '.crt'), pem, { mode: 0o600 });
       chat?.connect({ username, pem, id: certificate.id });
+      if (automatic) record('automatic_connection', { certificate: certificate.id, phase: 'started' });
       return;
     }
     if (command === 'disconnect') {
+      automaticConnectSuppressed = true;
       chat?.disconnect(username, '客户端已主动断开。');
       return;
     }
@@ -305,6 +317,38 @@ async function run() {
     return result;
   }
 
+  async function automaticConnectStep() {
+    if (automaticConnectSuppressed || automaticConnectRunning) return;
+    automaticConnectRunning = true;
+    try {
+      const { certificate } = await state();
+      const phase = chat?.state(username).phase ?? 'offline';
+      if (certificate?.status === 'issued' && phase === 'offline') {
+        await perform('connect', {}, true);
+      }
+      automaticConnectBackoff = 1000;
+      lastAutomaticConnectError = '';
+    } catch (error) {
+      const detail = (error as Error).message;
+      if (detail !== lastAutomaticConnectError) {
+        record('automatic_connect_error', { detail });
+        lastAutomaticConnectError = detail;
+      }
+      automaticConnectBackoff = Math.min(automaticConnectBackoff * 2, 10_000);
+    } finally {
+      automaticConnectRunning = false;
+    }
+  }
+
+  function scheduleAutomaticConnect() {
+    if (automaticConnectTimer) clearTimeout(automaticConnectTimer);
+    automaticConnectTimer = setTimeout(async () => {
+      await serial(automaticConnectStep).catch(() => {});
+      scheduleAutomaticConnect();
+    }, automaticConnectBackoff);
+    automaticConnectTimer.unref();
+  }
+
   await signIn();
   await state();
   const web = await openClientWeb(webPort, () => serial(async () => {
@@ -319,10 +363,12 @@ async function run() {
     } = remoteState;
     return {
       username, pid: process.pid, certificate: certificateSummary(certificate), adminOrigin, revokedHistory, serviceAvailable,
+      automaticConnect: !automaticConnectSuppressed, automaticNegotiation: true,
       peers: serviceAvailable ? peers : [], groups, contacts, chat: chat?.state(username),
     };
   }), (command, body) => serial(() => perform(command, body)), history.file);
   record('client_ready', { pid: process.pid, directory, webOrigin: web.origin });
+  scheduleAutomaticConnect();
   console.log('客户端网页：' + web.origin + '/');
   process.send?.({ event: 'client_ready', webOrigin: web.origin });
   const help = 'request 申请证书 | status 查看状态 | connect 持证连接 | negotiate <账号> 协商 | send <账号> <消息> 发送 | disconnect 断开 | quit 退出';
@@ -355,6 +401,7 @@ async function run() {
   }
   terminal.close();
   process.stdin.pause();
+  if (automaticConnectTimer) clearTimeout(automaticConnectTimer);
   web.close();
   await serial(async () => { chat?.disconnect(username, '客户端已退出。'); });
   history.close();

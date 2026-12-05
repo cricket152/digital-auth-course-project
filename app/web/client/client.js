@@ -92,6 +92,12 @@ let readyToSend = false;
 let preferenceOwner = '';
 let pinned = new Set();
 let favorites = new Set();
+let automaticNegotiationTimer;
+let automaticNegotiationPending = '';
+let automaticNegotiationCertificate = '';
+let onlineEpoch = 0;
+let onlineEpochSignature = '';
+const automaticNegotiationAttempts = new Set();
 
 function displayName(name) {
   if (name === 'alice') return 'Alice';
@@ -458,8 +464,11 @@ function renderConnection(state, phase) {
   if (topStatus) badge(topStatus, phase === 'online' ? '在线' : connectionLabels[phase], phaseTone);
   const detail = phase === 'connecting' || (phase === 'online' && chat?.detail === '证书验证和账号绑定通过')
     ? '' : chat?.detail;
-  notice(byId('connection-detail'), detail);
-  setText(connectButton, status === 'revoked' ? '用旧证书重连验证' : '持证连接');
+  const connectionHint = detail || (phase === 'offline' && status === 'issued' && current.automaticConnect
+    ? '客户端将自动完成持证连接。' : '');
+  notice(byId('connection-detail'), connectionHint);
+  setText(connectButton, status === 'revoked' ? '用旧证书重连验证'
+    : current.automaticConnect ? '立即连接' : '持证连接');
   const canDisconnect = phase === 'online' || phase === 'connecting';
   connectButton.hidden = canDisconnect || !['issued', 'revoked'].includes(status);
   connectButton.disabled = busy || !serviceAvailable || connectButton.hidden;
@@ -629,6 +638,38 @@ function missingHint(missing) {
   return '等待 ' + first + (missing.length > 3 ? ' 等 ' + missing.length + ' 人' : '') + ' 上线';
 }
 
+function noteOnlineEpoch(phase, online) {
+  const signature = phase + ':' + [...online].sort().join(',');
+  if (signature === onlineEpochSignature) return;
+  if (phase === 'online') onlineEpoch++;
+  onlineEpochSignature = signature;
+}
+
+function queueAutomaticNegotiation(active, connected, everyone, online, sessions) {
+  if (!active || !connected || busy || !current?.automaticNegotiation) return;
+  const targets = everyone.filter((member) => online.has(member) && !Object.hasOwn(sessions, member));
+  if (!targets.length) return;
+  const certificateId = current.certificate?.id ?? '';
+  if (automaticNegotiationCertificate !== certificateId) {
+    automaticNegotiationCertificate = certificateId;
+    automaticNegotiationAttempts.clear();
+  }
+  const conversation = selected;
+  const key = JSON.stringify([conversation, certificateId, onlineEpoch, [...targets].sort()]);
+  if (automaticNegotiationAttempts.has(key) || automaticNegotiationPending === key) return;
+  automaticNegotiationPending = key;
+  clearTimeout(automaticNegotiationTimer);
+  automaticNegotiationTimer = setTimeout(() => {
+    if (automaticNegotiationPending !== key) return;
+    automaticNegotiationPending = '';
+    if (busy || selected !== conversation || current?.chat?.phase !== 'online' || !current.automaticNegotiation) return;
+    const currentSessions = current.chat?.secure ?? {};
+    if (!targets.some((member) => !Object.hasOwn(currentSessions, member))) return;
+    automaticNegotiationAttempts.add(key);
+    void perform('negotiate', { peer: conversation });
+  }, 0);
+}
+
 function renderThread(entry, phase, online, sessions, history) {
   const active = Boolean(entry);
   const group = entry?.group;
@@ -683,6 +724,7 @@ function renderThread(entry, phase, online, sessions, history) {
   notice(byId('local-integrity-result'), integrityMessage);
   const [text, state] = threadNotices.get(selected) ?? [];
   notice(chatFeedback, text, state);
+  queueAutomaticNegotiation(active, connected, everyone, online, sessions);
   renderMessages(self, history, selected, readyToSend ? '发送第一条消息'
     : negotiating ? '正在建立加密会话' : peerNotice || '协商会话密钥后开始聊天');
 }
@@ -709,6 +751,7 @@ function render() {
   const history = chat?.messages ?? [];
   const phase = serviceAvailable ? chat?.phase ?? 'offline' : 'offline';
   const sessions = chat?.secure ?? {};
+  noteOnlineEpoch(phase, online);
   const entries = conversationEntries(username, groups, contacts, online, history);
   if (selected && !entries.has(selected)) {
     selected = '';

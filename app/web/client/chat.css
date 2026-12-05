@@ -353,7 +353,7 @@
   overscroll-behavior: contain;
 }
 .messenger-thread .messages li { max-width: min(76%, 650px); white-space: pre-wrap; }
-.messenger-thread .messages li:not(.own) { align-self: flex-start; }
+.messenger-thread .messages li:not(.own):not(.local-empty-messages) { align-self: flex-start; }
 .messenger-thread .messages .local-empty-messages {
   align-self: center;
   margin-block: auto;

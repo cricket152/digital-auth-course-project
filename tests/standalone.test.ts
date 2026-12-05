@@ -179,8 +179,11 @@ test('独立服务端和两个客户端分别启停、申请证书、加密通�
     return (e.peers as Record<string, Session>)[peer];
   }
 
-  await Promise.all([clientApi(aliceOrigin, 'connect', {}), clientApi(bobOrigin, 'connect', {})]);
   await Promise.all([online(alice), online(bob)]);
+  assert(alice.events.some((event) => event.event === 'automatic_connection' &&
+    (event.certificate as string | undefined) === requestA.id));
+  assert(bob.events.some((event) => event.event === 'automatic_connection' &&
+    (event.certificate as string | undefined) === requestB.id));
   assert.deepEqual((await clientApi(aliceOrigin, 'state')).peers, ['bob']);
   assert.deepEqual((await clientApi(bobOrigin, 'state')).peers, ['alice']);
   const certificates = [requestA, requestB].map(({ id }, index) => {
@@ -194,6 +197,17 @@ test('独立服务端和两个客户端分别启停、申请证书、加密通�
   assert(!certificates[0].publicKey.equals(certificates[1].publicKey));
   assert.deepEqual(readdirSync(serverDir, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.key')).sort(),
     ['ca.key', 'self-signed.key', 'server.key'].map((name) => join('ca', name)));
+
+  await clientApi(aliceOrigin, 'disconnect', {});
+  await alice.event((event) => event.event === 'connection' && event.phase === 'offline' &&
+    event.detail === '客户端已主动断开。');
+  await delay(1300);
+  assert.equal((await clientApi(aliceOrigin, 'state')).chat.phase, 'offline');
+  assert.equal((await clientApi(aliceOrigin, 'state')).automaticConnect, false);
+  const beforeManualConnect = alice.events.length;
+  await clientApi(aliceOrigin, 'connect', {});
+  await online(alice, beforeManualConnect);
+  assert.equal((await clientApi(aliceOrigin, 'state')).automaticConnect, true);
 
   await clientApi(aliceOrigin, 'negotiate', { peer: 'bob' });
   const sessionA = getSession(await alice.event(sessionEvent('bob')), 'bob');
