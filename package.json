@@ -17,7 +17,7 @@
     "demo:prototype": "node prototype/demo.ts",
     "app": "node app/server/main.ts",
     "check": "tsc --noEmit",
-    "test": "node --test tests/prototype.test.ts tests/lifecycle.test.ts tests/standalone.test.ts"
+    "test": "node --test tests/prototype.test.ts tests/lifecycle.test.ts tests/standalone.test.ts tests/tls-comparison.test.ts"
   },
   "dependencies": {
     "ws": "8.23.0"
